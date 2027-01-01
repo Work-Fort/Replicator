@@ -1347,6 +1347,8 @@ internal/
                                     (changes the access code)
                         not wired   PrintService (idle check, start), JobService (slice,
                                     upload, start), MachineService, ReceiveService (uploads)
+  cadlive/            the live CAD proof (not wired): typed modelling steps in the SolidCraft web
+                      editor, which is downloaded and never committed (see "Tests")
   infra/
     printer/          the CC2 protocol client, its wire types, and Link, the daemon's one
                       connection (+ printertest, an in-process fake printer)
@@ -1495,6 +1497,16 @@ real printer or server: a command gets none of the caller's environment, and
 runs in its own process group, which the test signals as a whole and checks
 for leftovers, with stdout and stderr on files; a data race any command
 reports fails the test. Linux-only.
+
+The live CAD proof (`internal/cadlive`) is tested in Chrome or Chromium with the real
+SolidCraft web editor, behind a stand-in for Pylon's preview proxy. The first run
+downloads the editor's release (120 MB) to `.cache` and checks its checksum. Never
+commit it: its name and artwork have a licence of their own.
+
+```sh
+CADLIVE_BROWSER=1 go test ./internal/cadlive
+CADLIVE_BROWSER=1 CADLIVE_VIDEO=/tmp/proof.mp4 go test -run TestCADLiveProof ./internal/cadlive   # also records it; needs ffmpeg
+```
 
 Live tests exist for the read-only printer calls and the slicer
 (`REPLICATOR_LIVE=1`, `ELEGOO_SLICER_TEST=1`); they are skipped unless those are
