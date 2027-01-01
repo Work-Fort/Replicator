@@ -117,8 +117,12 @@ func (d *QueueDriver) pauseCause(o domain.DriverObservation) domain.PauseCause {
 		if p.seen = true; p.accepted {
 			return domain.PauseCauseRequested
 		}
-	case p.seen:
+	case p.seen && p.accepted:
 		d.pause = nil // that pause is over
+	default:
+		// A pause that ended before the printer accepted this one was another:
+		// the one that was asked for is still to come.
+		p.seen = false
 	}
 	return domain.PauseCauseUnknown
 }
