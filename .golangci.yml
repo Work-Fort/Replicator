@@ -49,6 +49,7 @@ linters:
             - "**/internal/infra/postgres/**"
             - "**/internal/infra/sharkfin/**"
             - "**/internal/infra/oidcauth/**"
+            - "**/internal/infra/bambuprinter/**"
             - "!$test"
           deny:
             - pkg: github.com/Work-Fort/Replicator/internal/infra
@@ -90,6 +91,8 @@ linters:
             - "!$test"
           deny:
             - pkg: github.com/Work-Fort/Replicator/internal/infra/printer
+              desc: only the daemon connects to the printer
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/bambuprinter
               desc: only the daemon connects to the printer
             - pkg: github.com/Work-Fort/Replicator/internal/infra/db
               desc: only the daemon has the database

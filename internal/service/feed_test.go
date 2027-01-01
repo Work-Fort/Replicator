@@ -280,3 +280,25 @@ func TestStatusFeedForwardsToObservers(t *testing.T) {
 		})
 	}
 }
+
+// Whether a printer can be controlled is known only while it is connected, except
+// that it is only to be watched. It is no news of the status.
+func TestStatusFeedControl(t *testing.T) {
+	f := NewStatusFeed()
+	seq := f.Latest().Seq
+	control := func() domain.ControlAvailability { return f.Observation(time.Minute).Control }
+	f.SetControl(domain.ControlAvailable)
+	if f.Latest().Seq != seq || control() != domain.ControlUnknown {
+		t.Errorf("not connected: %v", control())
+	}
+	f.SetLink(domain.LinkState{Phase: domain.LinkUp})
+	for _, c := range []domain.ControlAvailability{domain.ControlAvailable, domain.ControlDeveloperModeOff, domain.ControlUnavailable, domain.ControlWatchOnly} {
+		if f.SetControl(c); control() != c {
+			t.Errorf("connected: %v, want %v", control(), c)
+		}
+	}
+	f.SetLink(domain.LinkState{Phase: domain.LinkDown})
+	if control() != domain.ControlWatchOnly {
+		t.Errorf("disconnected: %v", control())
+	}
+}

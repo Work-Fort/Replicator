@@ -81,12 +81,16 @@ func SHA256Hex(b []byte) string {
 var queueBedTypes = map[PrinterDriver][]string{
 	DriverElegooCC2: {"Textured PEI Plate", "Smooth Plate"},
 	DriverFake:      {"Textured PEI Plate", "Smooth Plate"},
+	DriverBambuLAN:  {"Textured PEI Plate", "Smooth Plate"},
 }
 
 // Check fails with ErrBadRequest unless driver d can print with o.
 func (o PrintOptions) Check(d PrinterDriver) error {
 	if !slices.Contains(queueBedTypes[d], o.BedType) {
 		return BadRequestf("options.bed_type is not a plate of this printer")
+	}
+	if d == DriverBambuLAN && (o.BedLevelForce || o.AutoRefill != nil) {
+		return BadRequestf("options.bed_level_force and options.auto_refill are not for this printer")
 	}
 	tools := map[int32]bool{}
 	for _, m := range o.SlotMap {

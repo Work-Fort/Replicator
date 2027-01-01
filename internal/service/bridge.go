@@ -255,7 +255,7 @@ func (p *bridgedPrinter) attach(ctx context.Context, in BridgeHello) (*BridgeSes
 	p.now = bridgeLine{session: s, local: in.LocalLinkGen, conn: conn}
 	p.cm.Unlock()
 	p.feed.SetLink(domain.LinkState{Phase: domain.LinkConnecting})
-	p.setControl(in.AllowControl)
+	p.setControl(in.AllowControl, domain.ControlUnknown)
 	p.svc.cfg.Logger.Info("a bridge connected", "printer_id", p.id, "session_id", s.ID, "connection_generation", conn)
 	return s, nil
 }
@@ -272,7 +272,7 @@ func (p *bridgedPrinter) detach(why error) {
 	s.drop(func(*bridgeCall) bool { return true })
 	p.cm.Unlock()
 	p.linkDown(s, domain.LinkDown, domain.ReasonDisconnected)
-	p.setControl(false)
+	p.setControl(false, domain.ControlUnknown)
 	close(s.done)
 	p.svc.cfg.Logger.Info("a bridge is gone", "printer_id", p.id, "session_id", s.ID, "reason", why)
 }
@@ -296,9 +296,13 @@ func (p *bridgedPrinter) linkDown(s *BridgeSession, phase domain.LinkPhase, reas
 	}
 }
 
-// setControl says whether the owner allows control. The caller holds mu.
-func (p *bridgedPrinter) setControl(allow bool) {
-	allow = allow && p.svc.cfg.AllowControl
+// setControl takes whether the owner allows control, and what the bridge knows of the
+// printer itself. The printer is moved only where both say so, and the daemon's own
+// configuration. The caller holds mu, and has told the link before.
+func (p *bridgedPrinter) setControl(allow bool, reported domain.ControlAvailability) {
+	control := domain.EffectiveControl(allow && p.svc.cfg.AllowControl, reported)
+	p.feed.SetControl(control)
+	allow = control == domain.ControlAvailable
 	p.cm.Lock()
 	p.now.allow = allow
 	if s := p.now.session; s != nil && !allow {
@@ -314,6 +318,9 @@ type BridgeLinkUpdate struct {
 	Phase        domain.LinkPhase
 	Reason       domain.LinkReason
 	AllowControl bool
+	// Control is what the bridge knows of the printer itself. Nothing but
+	// ControlAvailable lets it be moved.
+	Control domain.ControlAvailability
 }
 
 // Update takes news of the bridge's connection to the printer. It fails with
@@ -335,7 +342,11 @@ func (s *BridgeSession) Update(u BridgeLinkUpdate) error {
 		p.linkDown(s, domain.LinkDown, domain.ReasonDisconnected)
 	}
 	s.local = u.LocalLinkGen
-	p.setControl(u.AllowControl)
+	control := u.Control
+	if u.Phase != domain.LinkUp {
+		control = domain.ControlUnknown
+	}
+	p.setControl(u.AllowControl, control)
 	if u.Phase != domain.LinkUp || s.link != 0 {
 		p.cm.Lock()
 		p.now.local = s.local

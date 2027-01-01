@@ -607,7 +607,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := []string{"pkg/driver/cc2", "internal/domain", "internal/infra/printer"}
+	allowed := []string{"pkg/driver/cc2", "pkg/driver", "internal/domain", "internal/infra/printer"}
 	deps := strings.Fields(string(out))
 	if !slices.Contains(deps, module+"pkg/driver/cc2") {
 		t.Fatalf("go list does not list the package: %q", out)

@@ -127,7 +127,7 @@ func (q *QueueService) RegisterBridged(ctx context.Context, info domain.PrinterI
 
 func (q *QueueService) register(ctx context.Context, p *queuePrinter) error {
 	info, driver := p.info, p.driver
-	if driver != nil && info.Driver != domain.DriverFake && info.Driver != domain.DriverElegooCC2 {
+	if driver != nil && domain.ParsePrinterDriver(info.Driver.String()) == 0 {
 		return domain.Invalidf("printer %s: the queue cannot move a printer of this kind", info.ID)
 	}
 	twice := domain.Invalidf("printer ID %q is given twice", info.ID)

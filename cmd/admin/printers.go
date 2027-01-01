@@ -84,6 +84,8 @@ func driverWord(d replicatorv1.PrinterDriver) string {
 		return "Elegoo Centauri Carbon 2"
 	case replicatorv1.PrinterDriver_PRINTER_DRIVER_FAKE:
 		return "Simulated printer"
+	case replicatorv1.PrinterDriver_PRINTER_DRIVER_BAMBU_LAN:
+		return "Bambu Lab (LAN-Only Mode)"
 	default:
 		return "Unknown driver"
 	}

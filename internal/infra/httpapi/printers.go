@@ -104,6 +104,8 @@ func driverToProto(d domain.PrinterDriver) replicatorv1.PrinterDriver {
 		return replicatorv1.PrinterDriver_PRINTER_DRIVER_ELEGOO_CC2
 	case domain.DriverFake:
 		return replicatorv1.PrinterDriver_PRINTER_DRIVER_FAKE
+	case domain.DriverBambuLAN:
+		return replicatorv1.PrinterDriver_PRINTER_DRIVER_BAMBU_LAN
 	}
 	return replicatorv1.PrinterDriver_PRINTER_DRIVER_UNSPECIFIED
 }
@@ -143,12 +145,19 @@ var statesToProto = map[domain.PrinterState]replicatorv1.PrinterState{
 	domain.PrinterOffline:   replicatorv1.PrinterState_PRINTER_STATE_OFFLINE,
 }
 
+var controlsToProto = map[domain.ControlAvailability]replicatorv1.PrinterControlAvailability{
+	domain.ControlAvailable:        replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_AVAILABLE,
+	domain.ControlWatchOnly:        replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_WATCH_ONLY,
+	domain.ControlDeveloperModeOff: replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_DEVELOPER_MODE_OFF,
+	domain.ControlUnavailable:      replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_UNAVAILABLE,
+}
+
 func readingToProto(p domain.PrinterReading) *replicatorv1.PrinterStatus {
 	out := &replicatorv1.PrinterStatus{
 		PrinterId: p.ID, DisplayName: p.DisplayName, Driver: driverToProto(p.Driver), Link: linkToProto(p.Link),
 		State: statesToProto[p.State], SubStatus: p.SubStatus,
 		BedTemp: temperatureToProto(p.Bed), NozzleTemp: temperatureToProto(p.Nozzle), ChamberTemp: temperatureToProto(p.Chamber),
-		ExceptionCodes: p.ExceptionCodes, ManagementMode: managementToProto(p.Management),
+		ExceptionCodes: p.ExceptionCodes, ManagementMode: managementToProto(p.Management), ControlAvailability: controlsToProto[p.Control],
 	}
 	switch p.Freshness {
 	case domain.FreshnessFresh:

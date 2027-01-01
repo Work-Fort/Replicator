@@ -45,3 +45,33 @@ func TestTelemetryOfNothing(t *testing.T) {
 		t.Errorf("telemetry %+v, want none", got)
 	}
 }
+
+func TestParsePrinterDriver(t *testing.T) {
+	for _, d := range []PrinterDriver{DriverElegooCC2, DriverFake, DriverBambuLAN} {
+		if got := ParsePrinterDriver(d.String()); got != d {
+			t.Errorf("ParsePrinterDriver(%q) = %v", d, got)
+		}
+	}
+	for _, name := range []string{"", "unknown", "BAMBU_LAN"} {
+		if got := ParsePrinterDriver(name); got != 0 {
+			t.Errorf("ParsePrinterDriver(%q) = %v", name, got)
+		}
+	}
+}
+
+// What the configuration does not allow is never a problem of the printer, and what
+// is not known is never available.
+func TestEffectiveControl(t *testing.T) {
+	for _, c := range []ControlAvailability{ControlUnknown, ControlAvailable, ControlWatchOnly, ControlDeveloperModeOff, ControlUnavailable} {
+		if got := EffectiveControl(false, c); got != ControlWatchOnly {
+			t.Errorf("not allowed, %d: %d", c, got)
+		}
+		want := c
+		if c == ControlWatchOnly {
+			want = ControlUnknown
+		}
+		if got := EffectiveControl(true, c); got != want {
+			t.Errorf("allowed, %d: %d, want %d", c, got, want)
+		}
+	}
+}

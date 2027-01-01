@@ -44,6 +44,7 @@ type StatusFeed struct {
 	reason     domain.LinkReason // why link is down
 	latestGen  uint64            // the connection latest came over
 	observedAt time.Time         // when latest arrived
+	control    domain.ControlAvailability
 }
 
 // NewStatusFeed returns a feed that forwards every status and reset to
@@ -55,6 +56,11 @@ func NewStatusFeed(observers ...StatusObserver) *StatusFeed {
 // NewStatusFeedAt is NewStatusFeed with a clock of its own (tests).
 func NewStatusFeedAt(now func() time.Time, observers ...StatusObserver) *StatusFeed {
 	return &StatusFeed{observers: observers, seq: 1, changed: make(chan struct{}), now: now, since: now()}
+}
+
+// AddObservers adds observers, before the feed is used.
+func (f *StatusFeed) AddObservers(observers ...StatusObserver) {
+	f.observers = append(f.observers, observers...)
 }
 
 // bump marks a change. The caller holds mu.
@@ -139,10 +145,20 @@ func (f *StatusFeed) SetLink(s domain.LinkState) {
 	f.bump()
 }
 
+// SetControl says whether the printer can be controlled, on the connection there is.
+// Without one that is not known, except for a printer that is only to be watched. It
+// is no news of the status.
+func (f *StatusFeed) SetControl(c domain.ControlAvailability) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.control = c
+}
+
 // StatusObservation is the last status with what it is worth now.
 type StatusObservation struct {
 	Link      domain.PrinterLink
 	Freshness domain.Freshness
+	Control   domain.ControlAvailability
 	// Status and ObservedAt are the last status and when it arrived; nil and
 	// zero without one.
 	Status     *domain.Status
@@ -157,7 +173,10 @@ func (f *StatusFeed) Observation(maxAge time.Duration) StatusObservation {
 	defer f.mu.Unlock()
 	o := StatusObservation{
 		Link:   domain.PrinterLink{Phase: f.link.Phase, Reason: f.reason, Since: f.since},
-		Status: f.latest, ObservedAt: f.observedAt,
+		Status: f.latest, ObservedAt: f.observedAt, Control: f.control,
+	}
+	if o.Control != domain.ControlWatchOnly && !f.link.Up() {
+		o.Control = domain.ControlUnknown
 	}
 	switch {
 	case f.latest == nil:

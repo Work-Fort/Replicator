@@ -30,7 +30,19 @@ const (
 	DriverElegooCC2 PrinterDriver = iota + 1
 	// DriverFake is a simulated printer, for tests.
 	DriverFake
+	// DriverBambuLAN is a Bambu Lab printer in LAN-Only Mode.
+	DriverBambuLAN
 )
+
+// ParsePrinterDriver is the driver with that name, 0 for none.
+func ParsePrinterDriver(name string) PrinterDriver {
+	for _, d := range []PrinterDriver{DriverElegooCC2, DriverFake, DriverBambuLAN} {
+		if d.String() == name {
+			return d
+		}
+	}
+	return 0
+}
 
 // String is the driver's name, as the store keeps it.
 func (d PrinterDriver) String() string {
@@ -39,6 +51,8 @@ func (d PrinterDriver) String() string {
 		return "elegoo_cc2"
 	case DriverFake:
 		return "fake"
+	case DriverBambuLAN:
+		return "bambu_lan"
 	}
 	return "unknown"
 }
@@ -67,6 +81,37 @@ const (
 	// ManagementBridged: a bridge on its owner's machine.
 	ManagementBridged
 )
+
+// ControlAvailability is whether a printer can be controlled, or only watched. It is
+// about the printer and its configuration: it permits nothing by itself.
+type ControlAvailability int
+
+const (
+	// ControlUnknown is never taken for ControlAvailable.
+	ControlUnknown ControlAvailability = iota
+	// ControlAvailable: control is allowed, and the printer accepts it.
+	ControlAvailable
+	// ControlWatchOnly: somebody set the printer up to be watched only.
+	ControlWatchOnly
+	// ControlDeveloperModeOff: control is allowed, and the printer's firmware does
+	// not accept it.
+	ControlDeveloperModeOff
+	// ControlUnavailable: there is another reason.
+	ControlUnavailable
+)
+
+// EffectiveControl is what is known of a printer, with what the configuration
+// allows. What is not allowed is always ControlWatchOnly, and never a problem of the
+// printer.
+func EffectiveControl(allowed bool, reported ControlAvailability) ControlAvailability {
+	switch {
+	case !allowed:
+		return ControlWatchOnly
+	case reported == ControlWatchOnly: // it contradicts allowed
+		return ControlUnknown
+	}
+	return reported
+}
 
 // PrinterIDPrefix starts every printer ID.
 const PrinterIDPrefix = "prt_"
@@ -211,6 +256,9 @@ type PrinterReading struct {
 	PrinterInfo
 	Link      PrinterLink
 	Freshness Freshness
+	// Control is whether the printer can be controlled. It is not part of the
+	// observation.
+	Control ControlAvailability
 	// ObservedAt is when the observation was received. Zero without one.
 	ObservedAt time.Time
 	// Telemetry is the last observation, with State PrinterOffline while the

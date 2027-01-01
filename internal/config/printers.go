@@ -94,3 +94,10 @@ func stringList(key string) []string {
 	}
 	return out
 }
+
+// PrinterKind is the configured kind of the printer, as the name of its driver.
+func PrinterKind() string { return strings.TrimSpace(K.String(KeyPrinterDriver)) }
+
+// PrinterCertSHA256 is the SHA-256 of the certificate that the printer was paired
+// with. It is no secret.
+func PrinterCertSHA256() string { return strings.TrimSpace(K.String(KeyPrinterCert)) }

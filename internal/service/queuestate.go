@@ -44,7 +44,7 @@ type queuePrinter struct {
 	// number, 0 until that is known.
 	link, conn uint64
 	up         bool
-	// control: the printer may be moved. Only for a bridged one is it ever false.
+	// control: the printer may be moved (SetControl).
 	control  bool
 	obs      domain.DriverObservation
 	observed bool // obs is of this connection
@@ -177,12 +177,13 @@ func (q *QueueService) SetLink(printerID string, s domain.LinkState) {
 	p.notify()
 }
 
-// SetControl says whether a bridged printer may be moved. While it may not, it is
-// never ready. Taking that back ends what a person was asked to confirm, and a
+// SetControl says whether a printer may be moved: it is allowed, and the printer is
+// known to accept it. While it may not, it is never ready. Until this is called, a
+// bridged printer may not and any other one may. Taking that back ends what a person was asked to confirm, and a
 // start that was not sent yet.
 func (q *QueueService) SetControl(printerID string, allowed bool) {
 	p := q.printer(printerID)
-	if p == nil || !p.bridged {
+	if p == nil || p.driver == nil {
 		return
 	}
 	p.mu.Lock()

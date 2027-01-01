@@ -2,13 +2,11 @@ package cc2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/infra/printer"
+	"github.com/Work-Fort/Replicator/pkg/driver"
 )
 
 // uploadAnswerTimeout is how long the printer has to answer one part of a file.
@@ -49,15 +48,15 @@ func (p *Pending) Wait(ctx context.Context) error {
 // check fails unless a command for connection gen may be written now.
 func (d *Driver) check(gen uint64) error {
 	if !d.controlAllowed() {
-		return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_READ_ONLY, codeReadOnly, nil)
+		return driver.NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_READ_ONLY, driver.CodeReadOnly, nil)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if gen != d.gen {
-		return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_GENERATION_MISMATCH, codeGeneration, nil)
+		return driver.NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_GENERATION_MISMATCH, driver.CodeGeneration, nil)
 	}
 	if !d.up {
-		return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_DISCONNECTED, codeDisconnected, nil)
+		return driver.NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_DISCONNECTED, driver.CodeDisconnected, nil)
 	}
 	return nil
 }
@@ -86,7 +85,7 @@ func (d *Driver) SetAutoRefill(gen uint64, enabled bool) (*Pending, error) {
 // confirmation: nothing here knows whether the bed is clear.
 func (d *Driver) Start(gen uint64, c *replicatorv1.BridgeStartCommand) (*Pending, error) {
 	return d.give(gen, func(gate func() error) (*printer.Sent, error) {
-		if err := checkFilename(c.GetFilename()); err != nil {
+		if err := driver.CheckFilename(c.GetFilename()); err != nil {
 			return nil, err
 		}
 		o := c.GetOptions()
@@ -137,18 +136,18 @@ func (d *Driver) Upload(ctx context.Context, gen uint64, r io.Reader, filename s
 			return err
 		}
 		if d.stops.Load() != stops {
-			return preempted()
+			return driver.Preempted()
 		}
 		return nil
 	}
 	if err := ready(); err != nil {
 		return err
 	}
-	if err := checkFilename(filename); err != nil {
+	if err := driver.CheckFilename(filename); err != nil {
 		return err
 	}
 	if size <= 0 {
-		return invalid("a file of %d bytes", size)
+		return driver.Invalid("a file of %d bytes", size)
 	}
 	select {
 	case d.upload <- struct{}{}:
@@ -156,9 +155,9 @@ func (d *Driver) Upload(ctx context.Context, gen uint64, r io.Reader, filename s
 	case <-ctx.Done():
 		return unsent(ctx.Err())
 	}
-	file, err := spool(ctx, r, size)
+	file, err := driver.Spool(ctx, r, size)
 	if err != nil {
-		return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_UNSPECIFIED, codeBadFile, err)
+		return driver.NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_UNSPECIFIED, driver.CodeBadFile, err)
 	}
 	defer func() {
 		_ = file.Close()
@@ -214,49 +213,4 @@ type markedConn struct {
 func (c *markedConn) Write(b []byte) (int, error) {
 	c.wrote.Store(true)
 	return c.Conn.Write(b)
-}
-
-// spool copies r, which has to have exactly size bytes, to a temporary file.
-func spool(ctx context.Context, r io.Reader, size int64) (_ *os.File, err error) {
-	f, err := os.CreateTemp("", "cc2-upload-*")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			_ = f.Close()
-			_ = os.Remove(f.Name())
-		}
-	}()
-	n, err := io.Copy(f, io.LimitReader(ctxReader{ctx, r}, size+1))
-	if err != nil {
-		return nil, err
-	}
-	if n != size {
-		return nil, errors.New("the file is not of the size it should be")
-	}
-	_, err = f.Seek(0, io.SeekStart)
-	return f, err
-}
-
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r ctxReader) Read(b []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.r.Read(b)
-}
-
-// checkFilename fails unless name is that of a file, without a path, that can
-// stand in a header.
-func checkFilename(name string) error {
-	if name == "" || name == "." || name == ".." || len(name) > 255 ||
-		strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f || r == '/' || r == '\\' }) {
-		return invalid("not the name of a file")
-	}
-	return nil
 }

@@ -20,6 +20,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ import (
 	"github.com/Work-Fort/Replicator/internal/config"
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/infra/artifactfs"
+	"github.com/Work-Fort/Replicator/internal/infra/bambuprinter"
 	"github.com/Work-Fort/Replicator/internal/infra/db"
 	"github.com/Work-Fort/Replicator/internal/infra/elegooslicer"
 	"github.com/Work-Fort/Replicator/internal/infra/fakeprinter"
@@ -52,6 +54,7 @@ import (
 	"github.com/Work-Fort/Replicator/internal/infra/sealbox"
 	"github.com/Work-Fort/Replicator/internal/infra/sharkfin"
 	"github.com/Work-Fort/Replicator/internal/service"
+	"github.com/Work-Fort/Replicator/pkg/driver/bambu"
 	"github.com/Work-Fort/Replicator/web"
 )
 
@@ -155,6 +158,8 @@ func run(cmd *cobra.Command, _ []string) error {
 		StatePrinterID:  config.StatePrinterID,
 		PrinterName:     config.PrinterName(),
 		PrinterSerial:   config.PrinterSerial(),
+		PrinterDriver:   config.PrinterKind(),
+		PrinterCert:     config.PrinterCertSHA256(),
 		FakePrinters:    config.FakePrinters(),
 		StatusMaxAge:    statusMaxAge,
 		OperatorToken:   config.OperatorToken(),
@@ -214,6 +219,12 @@ type ServerConfig struct {
 	// ElegooSlicer's printer list, else the one the printer's HTTP service
 	// reports. It is never logged.
 	PrinterSerial config.Secret
+	// PrinterDriver is the kind of the printer: "elegoo_cc2", also where it is empty,
+	// or "bambu_lan". PrinterCert is the SHA-256 of the certificate that a bambu_lan
+	// printer was paired with: nothing with another one gets the access code. Only
+	// whoever changes the configuration can replace it. That kind needs PrinterSerial,
+	// too, and uses no printer list.
+	PrinterDriver, PrinterCert string
 	// FakePrinters are the IDs of simulated printers to serve beside it.
 	FakePrinters []string
 	// StatusMaxAge is how old a status may be and still be fresh. 0:
@@ -276,6 +287,7 @@ type ServerConfig struct {
 	ReadTimeout, WriteTimeout time.Duration
 	// PrinterOptions adjusts the dial options (ports, timeouts).
 	PrinterOptions func(*printer.Options)
+	BambuOptions   func(*bambu.Config)
 	// Watch overrides the reconnect backoff.
 	Watch service.WatchConfig
 	// Notify overrides the notifier's retry timing.
@@ -342,6 +354,35 @@ func (readOnlyTimelapser) GenerateTimelapse(context.Context, string) (string, er
 	return "", domain.ErrControlDenied
 }
 
+// driver is the kind of the daemon's own printer, 0 for a name that is none.
+func (cfg *ServerConfig) driver() domain.PrinterDriver {
+	switch cfg.PrinterDriver {
+	case "", domain.DriverElegooCC2.String():
+		return domain.DriverElegooCC2
+	case domain.DriverBambuLAN.String():
+		return domain.DriverBambuLAN
+	}
+	return 0
+}
+
+// bambuOptions is how to reach a bambu_lan printer, with an access code.
+func (cfg *ServerConfig) bambuOptions(accessCode string, log *slog.Logger) bambu.Config {
+	out := bambu.Config{
+		Host: cfg.Host, PinnedSerial: cfg.PrinterSerial.Reveal(), PinnedCertSHA256: cfg.PrinterCert, AccessCode: accessCode,
+		AllowControl: func() bool { return cfg.Actuation }, StatusRefresh: max(cmp.Or(cfg.StatusMaxAge, service.DefaultStatusMaxAge)/3, time.Second), Logger: log,
+	}
+	if cfg.BambuOptions != nil {
+		cfg.BambuOptions(&out)
+	}
+	return out
+}
+
+// queueMover is what moves the daemon's own printer for its queue.
+type queueMover interface {
+	domain.QueueDriver
+	SetLink(s domain.LinkState)
+}
+
 // resolvePrinter returns the ID of the daemon's own printer, which the
 // database keeps (domain.PrinterIdentityStore). The IDs in cfg are checked
 // first: what is stored here stays.
@@ -357,7 +398,7 @@ func resolvePrinter(ctx context.Context, store domain.PrinterIdentityStore, cfg 
 		taken[id] = true
 	}
 	p, err := store.ResolvePrimaryPrinter(ctx, domain.PrinterIdentityRequest{
-		PrinterID: cfg.PrinterID, DisplayName: cfg.PrinterName, Driver: domain.DriverElegooCC2,
+		PrinterID: cfg.PrinterID, DisplayName: cfg.PrinterName, Driver: cfg.driver(),
 		Candidate: func() (string, error) {
 			if cfg.StatePrinterID == nil {
 				return config.NewPrinterID(), nil
@@ -432,7 +473,7 @@ func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver dom
 		Store: store, Auth: access, Artifacts: artifacts, Records: store, Objects: objects,
 		NewJobID: config.NewJobID, NewAttemptID: config.NewAttemptID, MaxAge: cfg.StatusMaxAge, Logger: log,
 	})
-	err := queue.Register(ctx, domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: domain.DriverElegooCC2}, driver)
+	err := queue.Register(ctx, domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: cfg.driver()}, driver)
 	for _, id := range cfg.FakePrinters {
 		err = errors.Join(err, queue.Register(ctx, domain.PrinterInfo{ID: id, DisplayName: "Simulated printer", Driver: domain.DriverFake}, nil))
 	}
@@ -515,6 +556,14 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 		maxAge = service.DefaultStatusMaxAge
 	}
 	printers := service.NewPrinterRegistry(access, maxAge)
+	switch cfg.driver() {
+	case 0:
+		return fmt.Errorf("printer.driver: %q is not a kind of printer", cfg.PrinterDriver)
+	case domain.DriverBambuLAN:
+		if _, err := bambu.New(cfg.bambuOptions("", log)); err != nil {
+			return fmt.Errorf("the printer (printer.serial, printer.cert.sha256): %w", err)
+		}
+	}
 	hostname, err := os.Hostname()
 	if err != nil {
 		return fmt.Errorf("host name: %w", err)
@@ -594,7 +643,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 		return printer.VerifyEndpoint(ctx, opts)
 	}, 0)
 	reload := make(chan struct{}, 1)
-	credentials.AddDirect(primary, service.DirectPrinter{
+	direct := service.DirectPrinter{
 		Prober: printer.Prober{Options: endpoint}, KnownSerial: link.KnownSerial,
 		Reload: func() {
 			select {
@@ -602,13 +651,40 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 			default: // one that is still to come reads the new access code, too
 			}
 		},
-	})
+	}
 
 	// The print queues. Only they can get to move the printer, and only where
 	// the configuration says so.
 	var jobs *service.QueueService
 	var bridges *service.BridgeService
-	var mover *printer.QueueDriver
+	var mover queueMover
+
+	// The other kind of printer. Nothing is connected to link then.
+	feed := service.NewStatusFeed()
+	var bambuPrinter *bambuprinter.Printer
+	if cfg.driver() == domain.DriverBambuLAN {
+		bambuPrinter = bambuprinter.New(func(ctx context.Context) (bambu.Config, error) {
+			saved, err := credentials.Saved(ctx, primary)
+			if errors.Is(err, domain.ErrNotFound) {
+				return cfg.bambuOptions(cfg.AccessCode.Reveal(), log), nil
+			}
+			if err != nil {
+				return bambu.Config{}, err // never the configured one in its place
+			}
+			return cfg.bambuOptions(saved.AccessCode, log), nil
+		}, func(c domain.ControlAvailability) {
+			c = domain.EffectiveControl(mover != nil, c)
+			feed.SetControl(c)
+			if mover != nil {
+				jobs.SetControl(primary, c == domain.ControlAvailable)
+			}
+		})
+		direct.Prober = bambuprinter.Prober{Options: func(_ context.Context, c domain.PrinterCredential) (bambu.Config, error) {
+			return cfg.bambuOptions(c.AccessCode, log), nil
+		}}
+		direct.KnownSerial = cfg.PrinterSerial.Reveal
+	}
+	credentials.AddDirect(primary, direct)
 	if artifacts != nil {
 		var driver domain.QueueDriver // a nil *printer.QueueDriver in it would not be nil
 		if cfg.Actuation {
@@ -616,7 +692,11 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 			if err := spool.Clean(); err != nil {
 				log.Warn("removing the uploads an earlier run left failed", "error", err)
 			}
-			mover = printer.NewQueueDriver(link, spool, log)
+			if bambuPrinter != nil {
+				mover = bambuPrinter
+			} else {
+				mover = printer.NewQueueDriver(link, spool, log)
+			}
 			driver = mover
 			log.Warn("actuation.enable is set: the print queue can move the printer", "printer_id", primary)
 		}
@@ -624,10 +704,24 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 			return fmt.Errorf("the print queues: %w", err)
 		}
 	}
+	// What a CC2 accepts does not depend on a setting of its own. Of the other kind it
+	// is not known yet.
+	control := domain.ControlAvailable
+	if bambuPrinter != nil {
+		control = domain.ControlUnknown
+		if mover != nil {
+			jobs.SetControl(primary, false)
+		}
+	}
+	feed.SetControl(domain.EffectiveControl(mover != nil, control))
 
 	// Everything but the queue, the health check and the status stream gets the printer
 	// as a reader: none of it can command the printer.
 	var p domain.PrinterReader = link
+	var connection domain.HealthChecker = link
+	if bambuPrinter != nil {
+		p, connection = bambuPrinter, bambuPrinter
+	}
 
 	// The notifier, where there is one. It has its own lifetime: it is
 	// closed during shutdown, after the status stream has stopped. A kind of
@@ -709,12 +803,18 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 		wg.Wait()
 	}()
 
-	feed := service.NewStatusFeed(observers...)
+	// The observers read a CC2's status, history and Canvas.
+	if bambuPrinter == nil {
+		feed.AddObservers(observers...)
+	}
 
 	// The printers by ID. Each is followed through its read-only status port.
 	// A quiet printer is read again well before its status gets too old.
 	refresh := max(maxAge/3, time.Second)
-	status := printer.NewStatusAdapter(link, refresh)
+	var status domain.PrinterStatusPort = printer.NewStatusAdapter(link, refresh)
+	if bambuPrinter != nil {
+		status = bambuPrinter
+	}
 	addErr := printers.Add(domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: status.Driver(), Management: domain.ManagementDirect}, feed)
 	follow := []service.WatchConfig{cfg.Watch}
 	follow[0].Stream, follow[0].Observer, follow[0].OnStatus, follow[0].OnLink, follow[0].Logger = status, feed, feed.ObserveFrom, feed.SetLink, log
@@ -760,7 +860,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 
 	// Build the HTTP mux.
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", httpapi.HandleHealth(health{link, store}))
+	mux.HandleFunc("GET /v1/health", httpapi.HandleHealth(health{connection, store}))
 	ui := httpapi.NewUI(cfg.UI)
 	var wsPaths []string
 	if bridges != nil && cfg.OIDC.Enabled() { // nobody else can use it

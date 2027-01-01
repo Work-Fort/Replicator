@@ -99,6 +99,11 @@ const (
 	// need. Empty: the one in ElegooSlicer's printer list, else the daemon
 	// asks the printer's HTTP service for it.
 	KeyPrinterSerial = "printer.serial"
+	// KeyPrinterDriver is the kind of the printer (default "elegoo_cc2"), and
+	// KeyPrinterCert the SHA-256 of the certificate that a bambu_lan printer was
+	// paired with.
+	KeyPrinterDriver = "printer.driver"
+	KeyPrinterCert   = "printer.cert.sha256"
 	// KeyStatusMaxAge is how old a status may be, in seconds, and still count
 	// as fresh.
 	KeyStatusMaxAge = "status.max.age"

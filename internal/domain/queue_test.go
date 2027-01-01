@@ -52,8 +52,18 @@ func TestPrintOptionsCheck(t *testing.T) {
 			t.Errorf("%+v: %v", o, err)
 		}
 	}
-	if err := (PrintOptions{BedType: "Smooth Plate"}).Check(DriverElegooCC2); err != nil {
-		t.Error(err)
+	for _, d := range []PrinterDriver{DriverElegooCC2, DriverBambuLAN} {
+		if err := (PrintOptions{BedType: "Smooth Plate"}).Check(d); err != nil {
+			t.Errorf("%v: %v", d, err)
+		}
+	}
+	for _, o := range []PrintOptions{{BedType: "Smooth Plate", BedLevelForce: true}, {BedType: "Smooth Plate", AutoRefill: new(bool)}} {
+		if err := o.Check(DriverElegooCC2); err != nil {
+			t.Error(err)
+		}
+		if err := o.Check(DriverBambuLAN); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%+v: %v", o, err)
+		}
 	}
 }
 

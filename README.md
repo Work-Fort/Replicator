@@ -48,6 +48,9 @@ how the slicer is run is in the
 Other Go programs can import [`pkg/driver/cc2`](pkg/driver/cc2), the driver for
 bridging a printer on a user's own network. It is read-only unless its caller
 allows control, and sends the access code only to the printer it was paired with.
+[`pkg/driver/bambu`](pkg/driver/bambu) is the same for Bambu Lab printers in
+LAN-Only Mode, which the daemon can have as its own printer too (see "A Bambu Lab
+printer"). [`pkg/driver`](pkg/driver) has what the drivers share.
 
 ## Install
 
@@ -112,6 +115,8 @@ So the environment beats the files, and both beat a flag.
 | `printer.id` | `REPLICATOR_PRINTER_ID` | none | the ID in the database; for a new one that of `$XDG_STATE_HOME/replicator/printer-id`, else made once | Daemon. The ID clients know the printer by (`prt_...`). The database keeps it from the first start on; the daemon does not start with another one (see "The printer's identity"). `prt_legacy_default` is reserved. |
 | `printer.name` | `REPLICATOR_PRINTER_NAME` | none | none | Daemon. The printer's display name. |
 | `printer.serial` | `REPLICATOR_PRINTER_SERIAL` | none | from ElegooSlicer's printer list, else asked of the printer over HTTP (`http.port`) | Daemon. The printer's serial number, which its MQTT topics need. Set it where the daemon can reach only the printer's MQTT port (1883): it then connects without an HTTP request. Quote it in YAML. It is not logged or served. |
+| `printer.driver` | `REPLICATOR_PRINTER_DRIVER` | none | `elegoo_cc2` | Daemon. The kind of the printer: `elegoo_cc2`, or `bambu_lan` (see "A Bambu Lab printer"). |
+| `printer.cert.sha256` | `REPLICATOR_PRINTER_CERT_SHA256` | none | none | Daemon. For `bambu_lan`, which needs it: the SHA-256 of the certificate that the printer was paired with. |
 | `status.max.age` | `REPLICATOR_STATUS_MAX_AGE` | none | `60` | Daemon. Seconds after which an observed status is stale. |
 | `fake.printers` | `REPLICATOR_FAKE_PRINTERS` | none | none | Daemon. IDs of simulated printers to serve beside the real one, for tests. |
 | `operator.token` | `REPLICATOR_OPERATOR_TOKEN` | none | none | Daemon. The token of a caller that may use the whole API (see "The listener and who may use it"). A secret. |
@@ -196,6 +201,71 @@ them. A client machine needs no secrets, except its `token` where the daemon ask
 host whose ElegooSlicer already knows the printer, the access code is read
 from the slicer's printer list and no secrets file is needed either.
 
+### A Bambu Lab printer
+
+With `printer.driver: bambu_lan` the daemon's own printer is a Bambu Lab printer in
+LAN-Only Mode. It is reached on the local network only, never through the vendor's
+cloud.
+
+```yaml
+# ~/.config/replicator/config.yaml
+host: printer.example
+printer:
+  driver: bambu_lan
+  serial: "<the serial number>"
+  cert:
+    sha256: "<the SHA-256 of its certificate>"
+```
+
+The access code goes into `access.code`, or is set as in "Changing the access code".
+ElegooSlicer's printer list is not used.
+
+**Pairing.** Everybody on the network can make a certificate with the printer's
+serial number in it, so the daemon goes by the certificate itself. Read its SHA-256
+once, on a network you trust:
+
+```sh
+openssl s_client -connect printer.example:8883 </dev/null 2>/dev/null |
+  openssl x509 -outform DER | sha256sum
+```
+
+Nothing with another certificate gets the access code or a file, wherever it is: the
+link is down with the reason `serial_mismatch`. The daemon never accepts a new
+certificate by itself. If you reset or replaced the printer, read the SHA-256 again
+and change `printer.cert.sha256`.
+
+| Port | What for |
+|---|---|
+| TCP 8883 | MQTT over TLS: the status and the commands |
+| TCP 990, and the ports the printer picks for the data | FTP over TLS: the files |
+| UDP 2021, to the daemon | the printer's announcements. Optional: where the printer is found if its address changed |
+
+**Control.** The printer accepts commands only while its Developer Mode is on. A
+status has a `control_availability` of its own, beside the link:
+
+| `control_availability` | Meaning |
+|---|---|
+| `AVAILABLE` | control is allowed, and the printer accepts it |
+| `WATCH_ONLY` | control is not allowed: `actuation.enable` is off, or the owner of a bridged printer set it so |
+| `DEVELOPER_MODE_OFF` | control is allowed, and the printer says that its Developer Mode is off |
+| `UNAVAILABLE` | control is allowed, and the printer does not say whether it accepts it |
+| unspecified | not known, as while the link is down |
+
+Only with `AVAILABLE` is anything written to the printer. With the others it is
+watched, and its link stays up.
+
+What differs from the Centauri Carbon 2:
+
+- The printer starts only sliced 3MF files. Plain G-code is put into one, unchanged.
+- It has no emergency stop on the network: one sends the same stop as a cancel, ahead
+  of everything that waits. Use the printer's own switch in an emergency.
+- `bed_level_force` and `auto_refill` are refused. The plate that is chosen is for the
+  person who confirms the start; the printer is not told of it.
+- There is no spool tally, lifetime, maintenance reminder or notification for it, and
+  its files, history and timelapses are not served.
+
+It has been tested against a fake printer only, not against a real one.
+
 ### Changing the access code
 
 A person who is signed in (see "People who sign in") and has the permission
@@ -223,8 +293,9 @@ credentials:
 - **Tried first**: the daemon tries the new code on the printer before it saves
   it, and then makes its connection anew with it, without a restart. `force` saves
   it without that, but only where the printer does not answer.
-- **Sent to no other device**: before every use of an entered or saved code the
-  daemon asks the configured address over UDP (port 52700), without the code, for
+- **Sent to no other device**: a Bambu Lab printer has to show the certificate that
+  it was paired with. Of a Centauri Carbon 2, before every use of an entered or saved
+  code the daemon asks the configured address over UDP (port 52700), without the code, for
   its serial number. Another one than `printer.serial`, the printer list's or that
   of the printer connected before gets nothing (`serial_mismatch`), and neither
   does a device that does not answer (`endpoint_unverified`). So this needs UDP
@@ -656,7 +727,9 @@ auth:
   connection, as does a name that looks like an address or a serial number.
 - **What it can ask for**: to upload the file of one start, to set auto-refill, to
   start, pause, resume, cancel and stop. Nothing else, and only while the owner
-  allows control in Scope.
+  allows control in Scope and the bridge reports that the printer accepts it
+  (`control_availability`, see "A Bambu Lab printer"). The printer of a bridge that
+  does not report that is watched only.
 - **Files** do not go over the WebSocket. The bridge gets a signed link, good for one
   start and for a short time, and checks the size and SHA-256 before it writes
   anything to the printer. It fetches from a storage on a private network only if
@@ -1277,6 +1350,8 @@ internal/
   infra/
     printer/          the CC2 protocol client, its wire types, and Link, the daemon's one
                       connection (+ printertest, an in-process fake printer)
+    bambuprinter/     a Bambu Lab printer as the daemon's own, over pkg/driver/bambu (+ bambutest,
+                      an in-process fake printer)
     fakeprinter/      a simulated printer: the fake driver
     elegooslicer/     ElegooSlicer: its printer list (daemon); slicing, presets, GUI (not wired)
     sqlite/, postgres/ the store on each database, with its migrations (goose, embedded)
@@ -1288,14 +1363,16 @@ internal/
     sharkfin/         the notifications, as messages in a Sharkfin channel
     localfs/          local files: the directory videos are saved in; the upload spool (not wired)
     httpapi/          the REST API: handlers, middleware, error mapping; and its client
+pkg/driver/           what the printer drivers share: outcomes, downloads, telemetry
+  cc2/, bambu/        the drivers, which other programs can import
 systemd/              replicator.service, the daemon's user unit
 tests/e2e/            end-to-end tests of the built binary (a module of its own)
 ```
 
 | Port (`internal/domain`) | What it is | Implemented by |
 |---|---|---|
-| `PrinterReader` | everything the daemon may ask of the printer: the reading ports below, and nothing that commands it or writes to it | `printer.Link` |
-| `PrinterStatusPort` | what the registry needs of a printer: its driver and its status stream, read only | `printer.StatusAdapter`, `fakeprinter.Printer` |
+| `PrinterReader` | everything the daemon may ask of the printer: the reading ports below, and nothing that commands it or writes to it | `printer.Link`, `bambuprinter.Printer` |
+| `PrinterStatusPort` | what the registry needs of a printer: its driver and its status stream, read only | `printer.StatusAdapter`, `bambuprinter.Printer`, `fakeprinter.Printer` |
 | `StatusReadAuthorizer` | which printers a caller may read | `service.AccessControl` |
 | `StatusReader`, `CanvasReader` | the full printer status; the spools | `printer.Link` |
 | `StatusFollower` | the live printer status | `printer.Link`; `httpapi.Follower` (through the daemon) |
@@ -1313,10 +1390,10 @@ tests/e2e/            end-to-end tests of the built binary (a module of its own)
 | `SaveDir` | a directory downloads are saved in | `localfs.SaveDir` |
 | `QueueStore` | the print queues, the confirmations and their audit log | `sqlite.Store`, `postgres.Store` |
 | `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage` |
-| `QueueDriver` | uploads a file, starts, pauses, resumes, cancels and stops | `printer.QueueDriver`, with `actuation.enable` only; `fakeprinter.Machine` in tests |
+| `QueueDriver` | uploads a file, starts, pauses, resumes, cancels and stops | `printer.QueueDriver` and `bambuprinter.Printer`, with `actuation.enable` only; `fakeprinter.Machine` in tests |
 | `ArtifactUploader`, `ConnectionObserver` | a `QueueDriver` whose printer side fetches files itself; one that is told its connection's stored generation | `service.BridgeService`'s printers |
 | `CredentialStore`, `PrinterConfigureAuthorizer` | the encrypted access codes; who may change one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
-| `CredentialSealer`, `CredentialProber` | encrypts an access code; tries one on the printer | `sealbox.Box`; `printer.Prober` |
+| `CredentialSealer`, `CredentialProber` | encrypts an access code; tries one on the printer | `sealbox.Box`; `printer.Prober`, `bambuprinter.Prober` |
 | `BridgeStore`, `BridgeAuthorizer` | the bridged printers and whose they are; who may bridge one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
 | `ArtifactStoragePort` | the bytes of the stored files, and signed links to them; an S3 bucket would be another adapter | `artifactfs.Storage` |
 | `ArtifactStore` | the stored files' records | `sqlite.Store`, `postgres.Store` |
