@@ -24,6 +24,8 @@ var errorKinds = []struct {
 	kind   string
 }{
 	{domain.ErrStopNotSent, http.StatusServiceUnavailable, "stop_not_sent"},
+	{domain.ErrCADNotFound, http.StatusNotFound, "cad_design_not_found"},
+	{domain.ErrCADPeer, http.StatusServiceUnavailable, "cad_peer_unavailable"},
 	{domain.ErrJobNotFound, http.StatusNotFound, "job_not_found"},
 	{domain.ErrInvalidInput, http.StatusUnprocessableEntity, "invalid_input"},
 	{domain.ErrFileNotFound, http.StatusNotFound, "file_not_found"},
@@ -113,6 +115,11 @@ func (e *APIError) Is(target error) bool {
 	for _, q := range queueConflicts {
 		if e.Status == http.StatusConflict && q.Code == e.Kind {
 			return q == target
+		}
+	}
+	for _, q := range domain.CADConflicts {
+		if e.Status == http.StatusConflict && q.Code == e.Kind {
+			return error(q) == target
 		}
 	}
 	return false

@@ -183,6 +183,26 @@ const (
 	// KeySharkfinChannel.
 	KeyLifetimeMilestoneChannel = "lifetime.milestone.channel"
 	KeyMaintenanceChannel       = "maintenance.channel"
+	// KeyCADPylonURL is the base URL of Pylon, which shows the live CAD designs.
+	// Empty: there are none. KeyCADPylonSource is the endpoint source that Pylon has
+	// for the client certificate, and KeyCADPylonProject the previews' project.
+	KeyCADPylonURL     = "cad.pylon.url"
+	KeyCADPylonSource  = "cad.pylon.source"
+	KeyCADPylonProject = "cad.pylon.project"
+	// KeyCADSharkfinURL is the base URL of Sharkfin. Empty: KeySharkfinURL.
+	KeyCADSharkfinURL = "cad.sharkfin.url"
+	// KeyCADPreviewBind and KeyCADPreviewPorts are where the designs' listeners are
+	// bound, and KeyCADPreviewHost is where Pylon reaches them.
+	KeyCADPreviewBind  = "cad.preview.bind"
+	KeyCADPreviewHost  = "cad.preview.host"
+	KeyCADPreviewPorts = "cad.preview.ports"
+	// KeyCADBundle is the path of the editor's release archive. Empty: it is
+	// downloaded to the state directory.
+	KeyCADBundle = "cad.bundle"
+	// The PEM files for Pylon and Sharkfin. Empty: those of sharkfin.*.
+	KeyCADCACert     = "cad.ca_cert"
+	KeyCADClientCert = "cad.client_cert"
+	KeyCADClientKey  = "cad.client_key"
 	// KeyToken is the token the client commands send. A secret.
 	KeyToken = "token"
 )
@@ -230,7 +250,7 @@ var legacyEnv = map[string]string{
 
 // underscoreKeys are the keys with a "_" of their own, which the name of an
 // environment variable does not tell from a ".".
-var underscoreKeys = []string{KeySharkfinCACert, KeySharkfinClientCert, KeySharkfinClientKey, KeySharkfinScopeURL, KeyOIDCJWKSURL, KeySealingKey}
+var underscoreKeys = []string{KeySharkfinCACert, KeySharkfinClientCert, KeySharkfinClientKey, KeySharkfinScopeURL, KeyOIDCJWKSURL, KeySealingKey, KeyCADCACert, KeyCADClientCert, KeyCADClientKey}
 
 // envKey is the key of a REPLICATOR_* variable, given without the prefix.
 func envKey(name string) string {

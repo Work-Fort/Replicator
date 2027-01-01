@@ -50,6 +50,8 @@ linters:
             - "**/internal/infra/sharkfin/**"
             - "**/internal/infra/oidcauth/**"
             - "**/internal/infra/bambuprinter/**"
+            - "**/internal/infra/pylon/**"
+            - "**/internal/infra/cadpage/*.go"
             - "!$test"
           deny:
             - pkg: github.com/Work-Fort/Replicator/internal/infra

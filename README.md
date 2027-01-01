@@ -156,6 +156,15 @@ So the environment beats the files, and both beat a flag.
 | `sharkfin.ca_cert` | `REPLICATOR_SHARKFIN_CA_CERT`, else `SHARKFIN_CA_CERT` | none | none | Daemon. A PEM file of authorities to trust beside the system's. |
 | `sharkfin.client_cert`, `sharkfin.client_key` | `REPLICATOR_SHARKFIN_CLIENT_CERT`, `..._CLIENT_KEY`, else `SHARKFIN_CLIENT_CERT`, `SHARKFIN_CLIENT_KEY` | none | none | Daemon. The PEM files of the client certificate, for a server that asks for one (mTLS). Set both or neither. |
 | `sharkfin.scope_url` | `REPLICATOR_SHARKFIN_SCOPE_URL` | none | none | Daemon. The address of the web UI, put as a link at the end of each notification. |
+| `cad.pylon.url` | `REPLICATOR_CAD_PYLON_URL` | none | none | Daemon. The base URL of Pylon, which shows the live CAD designs to their viewers (see "Live CAD designs"). Without it there are none. |
+| `cad.pylon.source` | `REPLICATOR_CAD_PYLON_SOURCE` | none | `replicator` | Daemon. The endpoint source that Pylon has for the daemon's client certificate. |
+| `cad.pylon.project` | `REPLICATOR_CAD_PYLON_PROJECT` | none | none | Daemon. The project that the previews belong to. Needed with `cad.pylon.url`. |
+| `cad.sharkfin.url` | `REPLICATOR_CAD_SHARKFIN_URL` | none | `sharkfin.url` | Daemon. The base URL of the Sharkfin server with the channels of the designs. |
+| `cad.preview.bind` | `REPLICATOR_CAD_PREVIEW_BIND` | none | `127.0.0.1` | Daemon. The IP address that the designs' own listeners are bound to. They have no authentication: only Pylon may reach them. |
+| `cad.preview.host` | `REPLICATOR_CAD_PREVIEW_HOST` | none | `cad.preview.bind` | Daemon. The address that Pylon reaches those listeners at. |
+| `cad.preview.ports` | `REPLICATOR_CAD_PREVIEW_PORTS` | none | any free port | Daemon. Their ports, such as `4300-4399`: one for each live design. |
+| `cad.bundle` | `REPLICATOR_CAD_BUNDLE` | none | downloaded to `$XDG_STATE_HOME/replicator/cad` | Daemon. The path of the SolidCraft web editor's release archive. Its checksum has to be that of the version the daemon is built for. |
+| `cad.ca_cert`, `cad.client_cert`, `cad.client_key` | `REPLICATOR_CAD_CA_CERT`, `..._CLIENT_CERT`, `..._CLIENT_KEY` | none | those of `sharkfin.*` | Daemon. PEM files: an authority to trust beside the system's, and the certificate that Pylon and Sharkfin know the daemon by. |
 | `jam.fallback.exceptions` | `REPLICATOR_JAM_FALLBACK_EXCEPTIONS` | none | `1263` | Daemon. The exception codes the jam fallback is about; only shown in the report (a YAML list, or comma-separated in the environment). 1263 is "Toolhead extrusion failed". |
 
 On the server:
@@ -777,6 +786,51 @@ The close codes are 1008 (`access_denied`, `bad_frame`), 1009 (a frame of more t
 64 KiB), 4409 (`replaced`: do not connect again by yourself), 1001 (the daemon stops)
 and 1013 (try again later).
 
+### Live CAD designs
+
+An agent models a part step by step in the [SolidCraft](https://github.com/tangency-labs/solidcraft)
+web editor, and everybody who may read the channel watches it live in Chat. With
+`cad.pylon.url` and `auth.oidc.issuer` set, the daemon has these routes, and the
+same for agents as an MCP server at `POST /v1/cad/mcp` (Streamable HTTP, one tool for
+each operation) and as `replicator cad`:
+
+| Route | Who | |
+|---|---|---|
+| `POST /v1/cad-designs` | an agent that may write in the channel | Starts an empty design: `channel`, `title`. |
+| `GET /v1/cad-designs/{id}`, `.../document` | the owner, and who may read the channel | Its state; the design in the editor's format. |
+| `POST /v1/cad-designs/{id}/steps` | the owner | Does one step: `generation`, `step`, `op`, `args`. |
+| `POST /v1/cad-designs/{id}/claim` | the owner | Makes the caller the only writer, with a new `generation`. |
+| `POST /v1/cad-designs/{id}/takeover` | a person who may write in the channel | Stops the agent, and lets the person edit in their own page. |
+| `POST /v1/cad-designs/{id}/save`, `.../release` | the person who took over | Stores the design and a checkpoint; gives it back without what was not saved. |
+| `POST /v1/cad-designs/{id}/end` | the owner, or the operator | Ends it for good. |
+
+- The operations are a closed list, and none takes code: `cursor`, `sketch_on_plane`,
+  `sketch_on_selection`, `rectangle`, `circle`, `finish_sketch`, `select_face`,
+  `extrude`, `fillet`, `view` and `orbit`.
+- The editor runs in the viewers' browsers, so a step needs at least one page that is
+  open and visible (`no_viewer`). The design is the daemon's: what a page makes of a
+  step is stored only if it follows from that step and leaves the rest as it was. The
+  `result` of a step is from a browser, and proves nothing.
+- `step` is one more than the last. The same step sent again is done once. A claim or a
+  takeover makes every earlier `generation` useless (`stale_writer`).
+- A page that is loaded again, or is shown by a renewed preview, gets the stored design,
+  with the open sketch and the selection. No step is done again.
+- A viewer can turn, pan and zoom the design for themselves. The editor itself takes no
+  input before a takeover: the answer has a `page_token`, which Chat hands to the page
+  with `postMessage({type: "workfort.cad.takeover", token})`. Nothing that a person
+  changes is stored without a save, and nothing is ever committed anywhere.
+- Each design has a listener of its own, a Pylon endpoint and a preview target of its
+  own. It has none of the routes above. The end closes it, and every connection to it, at
+  once; so does the daemon within seconds when Chat ends the design or its owner may no
+  longer read the channel.
+
+What a caller does in the channel is done with the caller's own token, so Sharkfin has
+to accept the tokens of `auth.oidc.issuer` with their audience. The daemon's certificate
+needs the endpoint source `cad.pylon.source` in Pylon, and in Sharkfin the capability
+`sharkfin:live_designs:check_access`. The conflicts (`409`) are `design_ended`,
+`stale_writer`, `stale_step`, `human_editing`, `no_viewer`, `step_timeout`, `no_editor`
+and `step_refused`.
+
 ### What is denied
 
 Every request that is not in the table above and is not a `GET`, `HEAD` or
@@ -1357,7 +1411,7 @@ main.go               the one binary; the version comes in through -ldflags
 cmd/
   daemon/             the daemon subcommand: the server's composition root, HTTP server, ordered shutdown
   admin/              the CLI commands: wait, status, version, spools, timelapse, lifetime,
-                      maintenance, artifacts, storage-usage
+                      maintenance, artifacts, storage-usage, queue, printers, cad
 internal/
   cli/                root command, exit codes
   config/             XDG paths, koanf loading (config file, secrets file, environment), secrets
@@ -1378,12 +1432,15 @@ internal/
                                     links, limits, storage usage), BridgeService (the
                                     printers on users' own networks), CredentialService
                                     (changes the access code), StatsService (what each
-                                    printer has done, and its maintenance tasks)
+                                    printer has done, and its maintenance tasks),
+                                    CADService (the live CAD designs)
                         not wired   PrintService (idle check, start), JobService (slice,
                                     upload, start), MachineService, ReceiveService (uploads)
-  cadlive/            the live CAD proof (not wired): typed modelling steps in the SolidCraft web
-                      editor, which is downloaded and never committed (see "Tests")
   infra/
+    cadpage/          the viewers' side of the live CAD designs: a listener for each, and the host page
+                      of the SolidCraft web editor, which is downloaded and never committed
+                      (+ browsertest, a browser and a preview proxy for tests)
+    pylon/            registers the live CAD designs with Pylon as preview targets
     printer/          the CC2 protocol client, its wire types, and Link, the daemon's one
                       connection (+ printertest, an in-process fake printer)
     bambuprinter/     a Bambu Lab printer as the daemon's own, over pkg/driver/bambu (+ bambutest,
@@ -1535,14 +1592,14 @@ runs in its own process group, which the test signals as a whole and checks
 for leftovers, with stdout and stderr on files; a data race any command
 reports fails the test. Linux-only.
 
-The live CAD proof (`internal/cadlive`) is tested in Chrome or Chromium with the real
-SolidCraft web editor, behind a stand-in for Pylon's preview proxy. The first run
-downloads the editor's release (120 MB) to `.cache` and checks its checksum. Never
-commit it: its name and artwork have a licence of their own.
+The live CAD designs are also tested in Chrome or Chromium with the real SolidCraft web
+editor, behind stand-ins for Pylon and Sharkfin. The first run downloads the editor's
+release (120 MB) to `.cache` and checks its checksum. Never commit it: its name and
+artwork have a licence of their own.
 
 ```sh
-CADLIVE_BROWSER=1 go test ./internal/cadlive
-CADLIVE_BROWSER=1 CADLIVE_VIDEO=/tmp/proof.mp4 go test -run TestCADLiveProof ./internal/cadlive   # also records it; needs ffmpeg
+CADLIVE_BROWSER=1 go test -p 1 -run CADLive ./internal/infra/cadpage ./cmd/daemon
+CADLIVE_BROWSER=1 CADLIVE_VIDEO=/tmp/cad.mp4 go test -run TestCADLiveEditor ./internal/infra/cadpage   # also records it; needs ffmpeg
 ```
 
 Live tests exist for the read-only printer calls and the slicer

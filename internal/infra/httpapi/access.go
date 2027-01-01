@@ -9,13 +9,22 @@ import (
 	"github.com/Work-Fort/Replicator/internal/domain"
 )
 
-const callerKey contextKey = "caller"
+const (
+	callerKey contextKey = "caller"
+	tokenKey  contextKey = "token"
+)
 
 // callerOf is the caller WithAccess found. Without it, it is nobody, who may
 // read nothing.
 func callerOf(ctx context.Context) domain.Caller {
 	c, _ := ctx.Value(callerKey).(domain.Caller)
 	return c
+}
+
+// credentialOf is the caller with the token that it was found by.
+func credentialOf(ctx context.Context) domain.Credential {
+	token, _ := ctx.Value(tokenKey).(string)
+	return domain.Credential{Caller: callerOf(ctx), Token: token}
 }
 
 // Authenticator finds the caller a bearer token belongs to.
@@ -26,10 +35,11 @@ type Authenticator interface {
 
 // WithAccess finds out who sent a request, and lets a caller that is not the
 // operator through to the printers' status, the artifacts, the print queues,
-// the bridges, the change of an access code, and the statistics and maintenance of
-// each printer only, which decide themselves what it may do there: not to the printer's
-// files and timelapses, the daemon's records or the old single-printer status,
-// which know no permission per printer. The health checks are open.
+// the bridges, the change of an access code, the statistics and maintenance of each
+// printer and the live CAD designs only, which decide themselves what it may do there:
+// not to the printer's files and timelapses, the daemon's records or the old
+// single-printer status, which know no permission per printer. The health checks are
+// open.
 func WithAccess(auth Authenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		read := r.Method == http.MethodGet || r.Method == http.MethodHead
@@ -45,7 +55,7 @@ func WithAccess(auth Authenticator, next http.Handler) http.Handler {
 		switch {
 		case err != nil:
 			w.Header().Set("WWW-Authenticate", "Bearer")
-		case caller.Operator, isArtifactPath(r.URL.Path), isQueueRoute(r.Method, r.URL.Path), isCredentialRoute(r.Method, r.URL.Path), isStatsRoute(r.Method, r.URL.Path), read && r.URL.Path == BridgePath:
+		case caller.Operator, isArtifactPath(r.URL.Path), isQueueRoute(r.Method, r.URL.Path), isCredentialRoute(r.Method, r.URL.Path), isStatsRoute(r.Method, r.URL.Path), isCADPath(r.URL.Path), read && r.URL.Path == BridgePath:
 		case !read:
 			err = domain.ErrControlDenied
 		case r.URL.Path != "/v1/printers" && !isPrinterStatusPath(r.URL.Path):
@@ -56,7 +66,8 @@ func WithAccess(auth Authenticator, next http.Handler) http.Handler {
 			writeProblem(w, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey, caller)))
+		ctx := context.WithValue(r.Context(), callerKey, caller)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, tokenKey, token)))
 	})
 }
 

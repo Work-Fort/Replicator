@@ -52,7 +52,8 @@ jobs:
         with:
           path: .cache/solidcraft-web-0.79.0.zip
           key: solidcraft-web-0.79.0-e66d268889e622cb31a46729126896ffba6f836fb4fec822ede4c6675b401500
-      - run: go test -race -v ./internal/cadlive
+      # One package at a time: each editor draws in software and needs a lot of memory.
+      - run: go test -race -v -p 1 -run CADLive ./internal/infra/cadpage ./cmd/daemon
         env:
           CADLIVE_BROWSER: "1"
 

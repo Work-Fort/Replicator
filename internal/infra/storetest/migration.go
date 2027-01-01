@@ -158,6 +158,9 @@ func RunBackend(t *testing.T, b Backend) {
 		"Stats":                     testStats,
 		"StatsMigration":            testStatsMigration,
 		"MaintenanceAudit":          testMaintenanceAudit,
+		"CADDesigns":                testCADDesigns,
+		"CADConcurrent":             testCADConcurrent,
+		"CADMigration":              testCADMigration,
 	} {
 		// Each has a database of its own.
 		t.Run(name, func(t *testing.T) {

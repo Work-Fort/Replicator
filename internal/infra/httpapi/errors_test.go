@@ -142,6 +142,8 @@ func TestProblemKinds(t *testing.T) {
 		domain.ErrManagedByBridge:     {http.StatusConflict, "managed_by_bridge"},
 		domain.ErrPrinterUnreachable:  {http.StatusServiceUnavailable, "unreachable"},
 		domain.ErrNoSealingKey:        {http.StatusServiceUnavailable, "sealing_key_unconfigured"},
+		domain.ErrCADNotFound:         {http.StatusNotFound, "cad_design_not_found"},
+		domain.ErrCADPeer:             {http.StatusServiceUnavailable, "cad_peer_unavailable"},
 	}
 	if len(errorKinds) != len(want) {
 		t.Errorf("errorKinds has %d entries, this test knows %d", len(errorKinds), len(want))

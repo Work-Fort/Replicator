@@ -49,6 +49,8 @@ type Config struct {
 	// Stats is the statistics and the maintenance of each printer. Without it there
 	// is no /v1/printers/{printer_id}/stats and .../maintenance/{task_id}/done.
 	Stats PrinterStats
+	// CAD runs the live CAD designs. Without it there are no CADPath and CADMCPPath.
+	CAD CAD
 	// PrinterID is the daemon's own printer, whose records Spools,
 	// JamFallback, Lifetime and Maintenance are.
 	PrinterID string
@@ -119,6 +121,9 @@ func Register(mux *http.ServeMux, cfg Config) {
 	}
 	if cfg.Stats != nil {
 		registerStatsRoutes(mux, cfg.Stats)
+	}
+	if cfg.CAD != nil {
+		registerCADRoutes(mux, cfg.CAD, cfg.Version)
 	}
 	registerStatusRoutes(api, cfg.Feed, cfg.Status)
 	registerFileRoutes(api, cfg.Files)

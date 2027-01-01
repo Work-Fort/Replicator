@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package cadlive
+package cadpage
 
 import (
 	"archive/zip"
@@ -76,6 +76,19 @@ func fetch(ctx context.Context, url, sum string, size int64, file string) (strin
 		return "", fmt.Errorf("download %s: %w", url, err)
 	}
 	return file, os.Rename(tmp.Name(), file)
+}
+
+// VerifyBundle checks that the file is the upstream release archive.
+func VerifyBundle(file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if err := verify(f, bundleSHA256); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	return nil
 }
 
 func verify(r io.Reader, sum string) error {

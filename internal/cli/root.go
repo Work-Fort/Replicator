@@ -53,6 +53,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(admin.NewStorageUsageCmd())
 	cmd.AddCommand(admin.NewQueueCmd())
 	cmd.AddCommand(admin.NewPrintersCmd())
+	cmd.AddCommand(admin.NewCADCmd())
 	return cmd
 }
 
