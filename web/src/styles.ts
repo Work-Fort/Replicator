@@ -126,6 +126,10 @@ a.rp-row:hover { background: var(--void-color-bg-hover); }
   .rp-picture { display: none; }
   .rp-doing { flex-basis: 100%; }
 }
+/* Here the readout of the slider would cover the model, and the line below says where the print is. */
+@container rp-main (max-width: 640px) {
+  .rp-scrubber:not([data-used]) > output { opacity: 0; }
+}
 @container rp-app (max-width: 48rem) {
   .rp-frame { flex-direction: column; }
   .rp-app .rp-frame > void-sidebar, .rp-frame > void-sidebar { inline-size: auto; flex: none; gap: 0; padding: var(--void-space-4); border: 0; background: none; overflow: visible; }
