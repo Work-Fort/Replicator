@@ -116,8 +116,13 @@ func TestSessionStopsWaitingWhenThePageGoes(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 		_ = conn.Close()
 	}()
-	if _, err := s.Do(ctx, FinishSketch{}); !errors.Is(err, ErrNoPage) {
-		t.Errorf("Do = %v, want ErrNoPage", err)
+	// The error also says how the page went away.
+	var reason *websocket.CloseError
+	if _, err := s.Do(ctx, FinishSketch{}); !errors.Is(err, ErrNoPage) || !errors.As(err, &reason) {
+		t.Errorf("Do = %v, want ErrNoPage and a websocket.CloseError", err)
+	}
+	if _, err := s.Do(ctx, FinishSketch{}); !errors.Is(err, ErrNoPage) || !errors.As(err, &reason) {
+		t.Errorf("the next Do = %v, want the same", err)
 	}
 	// Another page takes the place of the one that left.
 	again, _ := dial(t, server, server.URL)

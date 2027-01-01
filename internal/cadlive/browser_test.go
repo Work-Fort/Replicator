@@ -3,6 +3,7 @@
 package cadlive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,9 @@ import (
 //
 //	CADLIVE_BROWSER=1 go test ./internal/cadlive
 //
+// They don't run in parallel: each editor holds a 277 MB wasm module and draws
+// in software.
+//
 // CADLIVE_VIDEO=<file>.mp4 also records the model being built, at the speed a
 // person can follow. That needs ffmpeg.
 func requireBrowser(t *testing.T) {
@@ -38,19 +42,24 @@ func requireBrowser(t *testing.T) {
 	}
 }
 
-func upstream(t *testing.T) *Bundle {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+// openUpstream fetches and opens the upstream build once for all tests. It
+// stays open until the test process ends.
+var openUpstream = sync.OnceValues(func() (*Bundle, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	file, err := FetchBundle(ctx, filepath.Join("..", "..", ".cache"))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	b, err := OpenBundle(file)
+	return OpenBundle(file)
+})
+
+func upstream(t *testing.T) *Bundle {
+	t.Helper()
+	b, err := openUpstream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.Close() })
 	return b
 }
 
@@ -119,10 +128,13 @@ func newPane(t *testing.T, src *string) string {
 
 // browser drives one tab over the DevTools protocol.
 type browser struct {
-	t    *testing.T
-	conn *websocket.Conn
+	t      *testing.T
+	conn   *websocket.Conn
+	closed chan struct{} // Closed once DevTools is disconnected.
+	stop   func()        // Ends the browser and waits for it. May be called again.
 
 	mu      sync.Mutex
+	events  []string // What DevTools reported that may explain a failure.
 	next    int
 	waiting map[int]chan json.RawMessage
 	onFrame func(data []byte, at float64)
@@ -140,19 +152,42 @@ func startBrowser(t *testing.T) *browser {
 		t.Fatal("no Chrome or Chromium: set CHROME to one")
 	}
 	profile := t.TempDir()
+	// Not ended by the test's context but by stop, which can then tell a browser
+	// that went away by itself.
 	// #nosec G204 -- a browser the person running the tests chose.
-	cmd := exec.CommandContext(t.Context(), program,
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), program,
 		"--headless=new", "--no-sandbox", "--no-first-run", "--disable-background-networking",
 		"--disable-dev-shm-usage", "--remote-debugging-port=0", "--user-data-dir="+profile,
 		"--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
 		"--hide-scrollbars", "--window-size=1280,800", "about:blank")
-	cmd.WaitDelay = 5 * time.Second
+	// Wait returns once every process of the browser has let go of stderr, so
+	// its memory is free again by then, or after this delay.
+	cmd.WaitDelay = 10 * time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	b := &browser{t: t, closed: make(chan struct{}), waiting: map[int]chan json.RawMessage{}}
+	b.stop = sync.OnceFunc(func() {
+		early := b.conn != nil && b.isClosed()
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		err := cmd.Wait()
+		if b.conn != nil {
+			_ = b.conn.Close()
+			<-b.closed
+		}
+		if early {
+			b.note("the browser went away by itself: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		b.stop()
+		if t.Failed() {
+			out := stderr.Bytes()
+			t.Logf("browser events:\n%s\nbrowser stderr, last part:\n%s",
+				strings.Join(b.events, "\n"), out[max(0, len(out)-16<<10):])
+		}
 	})
 
 	var port string
@@ -180,7 +215,6 @@ func startBrowser(t *testing.T) *browser {
 	if err := json.NewDecoder(resp.Body).Decode(&tabs); err != nil {
 		t.Fatal(err)
 	}
-	b := &browser{t: t, waiting: map[int]chan json.RawMessage{}}
 	for _, tab := range tabs {
 		if tab.Type == "page" {
 			conn, resp, err := websocket.DefaultDialer.DialContext(t.Context(), tab.URL, nil)
@@ -189,7 +223,6 @@ func startBrowser(t *testing.T) *browser {
 			}
 			_ = resp.Body.Close()
 			b.conn = conn
-			t.Cleanup(func() { _ = conn.Close() })
 			break
 		}
 	}
@@ -198,10 +231,31 @@ func startBrowser(t *testing.T) *browser {
 	}
 	go b.read()
 	b.call("Page.enable", nil)
+	b.call("Inspector.enable", nil)
+	// The pane's frame is another site, so it may have a process and a target of
+	// its own. This reports its crash too.
+	b.call("Target.setDiscoverTargets", map[string]any{"discover": true})
 	return b
 }
 
+func (b *browser) isClosed() bool {
+	select {
+	case <-b.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// note keeps something to log if the test fails.
+func (b *browser) note(format string, args ...any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.events = append(b.events, time.Now().Format("15:04:05.000 ")+fmt.Sprintf(format, args...))
+}
+
 func (b *browser) read() {
+	defer close(b.closed)
 	for {
 		var m struct {
 			ID     int             `json:"id"`
@@ -218,6 +272,8 @@ func (b *browser) read() {
 		delete(b.waiting, m.ID)
 		b.mu.Unlock()
 		switch {
+		case m.Method == "Inspector.targetCrashed", m.Method == "Target.targetCrashed", m.Method == "Inspector.detached":
+			b.note("%s %s", m.Method, m.Params)
 		case reply != nil:
 			if m.Error != nil {
 				b.t.Errorf("DevTools: %s", m.Error)
@@ -261,6 +317,9 @@ func (b *browser) call(method string, params any) json.RawMessage {
 	select {
 	case result := <-b.send(method, params):
 		return result
+	case <-b.closed:
+		b.t.Fatalf("DevTools %s: the browser is gone", method)
+		return nil
 	case <-time.After(20 * time.Second):
 		b.t.Fatalf("DevTools %s: no answer", method)
 		return nil
@@ -361,10 +420,9 @@ func (b *browser) record(file string) func() {
 }
 
 // TestCADLiveProof models a part from an empty design in the real editor, as
-// Chat shows it, and brings it back after a reload.
+// Chat shows it, and brings it back in another browser.
 func TestCADLiveProof(t *testing.T) {
 	requireBrowser(t)
-	t.Parallel()
 	s := NewSession(upstream(t))
 	var src string
 	pane := newPane(t, &src)
@@ -497,13 +555,18 @@ func TestCADLiveProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.open("about:blank")
-	for range 100 {
-		if _, err := s.current(); err != nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	old, err := s.current()
+	if err != nil {
+		t.Fatal(err)
 	}
+	b.stop() // A new browser, so that two editors never share the memory.
+	select {
+	case <-old.gone:
+		t.Logf("the first page is gone: %v", old.reason)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first page is still connected 30 s after its browser ended")
+	}
+	b = startBrowser(t)
 	b.open(pane)
 	if _, err := s.WaitReady(ctx); err != nil {
 		t.Fatal(err)
@@ -535,7 +598,6 @@ func TestCADLiveProof(t *testing.T) {
 // does register a service worker, where that is refused with 403.
 func TestUpstreamPageLoadsWithoutServiceWorker(t *testing.T) {
 	requireBrowser(t)
-	t.Parallel()
 	p := newPreview(t, upstream(t), "'none'")
 	b := startBrowser(t)
 	b.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `window.blocked = [];

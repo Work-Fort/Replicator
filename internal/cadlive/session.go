@@ -112,7 +112,11 @@ type page struct {
 	results chan message
 	info    Ready
 	failure string
+	reason  error // Why the page went away. Set before gone is closed.
 }
+
+// lost is the error for a page that went away.
+func (p *page) lost() error { return fmt.Errorf("%w: %w", ErrNoPage, p.reason) }
 
 // Session is one live design.
 type Session struct {
@@ -125,6 +129,7 @@ type Session struct {
 
 	mu         sync.Mutex
 	page       *page
+	last       *page         // The page before, once it is gone.
 	connected  chan struct{} // Closed when page is set, renewed when it goes.
 	violations []Violation
 }
@@ -164,7 +169,7 @@ func (s *Session) servePage(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.page = nil
+		s.page, s.last = nil, p
 		select {
 		case <-s.connected:
 			s.connected = make(chan struct{})
@@ -177,6 +182,7 @@ func (s *Session) servePage(w http.ResponseWriter, r *http.Request) {
 	// The upgrader refuses a page of another origin.
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		p.reason = err
 		return // Upgrade has answered.
 	}
 	defer func() { _ = conn.Close() }()
@@ -189,9 +195,11 @@ func (s *Session) servePage(w http.ResponseWriter, r *http.Request) {
 	for {
 		var m message
 		if err := conn.ReadJSON(&m); err != nil {
+			p.reason = err
 			return
 		}
 		if !s.receive(p, m) {
+			p.reason = fmt.Errorf("it sent an unexpected %q message", m.Type)
 			return
 		}
 	}
@@ -267,7 +275,7 @@ func (s *Session) WaitReady(ctx context.Context) (Ready, error) {
 		}
 		return p.info, nil
 	case <-p.gone:
-		return Ready{}, ErrNoPage
+		return Ready{}, p.lost()
 	case <-ctx.Done():
 		return Ready{}, fmt.Errorf("the editor is not ready: %w", ctx.Err())
 	}
@@ -276,6 +284,9 @@ func (s *Session) WaitReady(ctx context.Context) (Ready, error) {
 func (s *Session) current() (*page, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.page == nil && s.last != nil {
+		return nil, s.last.lost()
+	}
 	if s.page == nil || s.page.conn == nil {
 		return nil, ErrNoPage
 	}
@@ -393,7 +404,7 @@ func (s *Session) run(ctx context.Context, op string, args any) (json.RawMessage
 			}
 			return m.Result, nil
 		case <-p.gone:
-			return nil, fmt.Errorf("%s: %w", op, ErrNoPage)
+			return nil, fmt.Errorf("%s: %w", op, p.lost())
 		case <-ctx.Done():
 			return nil, fmt.Errorf("%s: %w", op, ctx.Err())
 		}
