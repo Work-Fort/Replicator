@@ -59,6 +59,7 @@ type Store interface {
 	BridgeStore
 	CredentialStore
 	StatsStore
+	CADStore
 	HealthChecker
 	io.Closer
 }

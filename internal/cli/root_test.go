@@ -391,7 +391,7 @@ func TestRootCommands(t *testing.T) {
 		got = append(got, c.Name())
 	}
 	slices.Sort(got)
-	want := []string{"artifacts", "daemon", "lifetime", "maintenance", "printers", "queue", "spools", "status", "storage-usage", "timelapse", "version", "wait"}
+	want := []string{"artifacts", "cad", "daemon", "lifetime", "maintenance", "printers", "queue", "spools", "status", "storage-usage", "timelapse", "version", "wait"}
 	if !slices.Equal(got, want) {
 		t.Errorf("commands %q, want %q", got, want)
 	}

@@ -128,6 +128,10 @@ func run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	cad, err := config.CAD()
+	if err != nil {
+		return err
+	}
 	notify, err := config.Sharkfin()
 	if err != nil {
 		return err
@@ -174,6 +178,8 @@ func run(cmd *cobra.Command, _ []string) error {
 		Actuation:       actuation,
 		SpoolDir:        filepath.Join(config.StatePath(), "spool"),
 		OIDC:            oidc,
+		CAD:             cad,
+		CADEditorDir:    filepath.Join(config.StatePath(), "cad"),
 
 		Notifier:            notifiers.events,
 		MilestoneNotifier:   notifiers.milestones,
@@ -273,6 +279,11 @@ type ServerConfig struct {
 	// may do. Only a person with such a token can do what only a person may.
 	OIDC config.OIDCSettings
 
+	// CAD is the live CAD designs. They need OIDC: everybody who uses them is known
+	// to Sharkfin, too. CADEditorDir keeps the editor where it is downloaded.
+	CAD          config.CADSettings
+	CADEditorDir string
+
 	// UI is the files of the web UI. Nil: the daemon serves none, and says so
 	// in GET /ui/health.
 	UI fs.FS
@@ -293,6 +304,8 @@ type ServerConfig struct {
 	Watch service.WatchConfig
 	// Notify overrides the notifier's retry timing.
 	Notify service.NotifyConfig
+	// CADSweep overrides how often the live CAD designs are compared with Chat.
+	CADSweep time.Duration
 	// LifetimeSync and LifetimeEndDelays override when the lifetime counter
 	// reads the history.
 	LifetimeSync      time.Duration
@@ -593,6 +606,27 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	artifacts, objects, err := openArtifacts(ctx, cfg.Artifacts, store, access, log)
 	if err != nil {
 		return fmt.Errorf("the stored files (artifact.dir, artifact.url): %w", err)
+	}
+	// The live CAD designs have nothing to do with the printer either.
+	var cad *liveCAD
+	if cfg.CAD.Enabled() {
+		if !cfg.OIDC.Enabled() {
+			return errors.New("the live CAD designs (cad.*) need auth.oidc.issuer: only callers with a signed token can use them")
+		}
+		if cad, err = openCAD(ctx, cfg.CAD, cfg.CADEditorDir, cfg.CADSweep, store, log); err != nil {
+			return fmt.Errorf("the live CAD designs (cad.*): %w", err)
+		}
+		cadCtx, cadCancel := context.WithCancel(context.WithoutCancel(ctx))
+		var running sync.WaitGroup
+		running.Go(func() { cad.service.Run(cadCtx) })
+		running.Go(func() { cad.editor.run(cadCtx) })
+		// Before the store is closed, and after the requests have been answered.
+		defer func() {
+			cad.pages.CloseAll()
+			cadCancel()
+			running.Wait()
+			cad.editor.close()
+		}()
 	}
 	// The printer list ElegooSlicer keeps, if this host has one: a fallback
 	// for the printer's address, access code and serial number. The daemon
@@ -898,6 +932,9 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	if artifacts != nil {
 		api.Artifacts, api.Queue, api.Bridge = artifacts, jobs, bridges
 	}
+	if cad != nil {
+		api.CAD = cad.service
+	}
 	httpapi.Register(mux, api)
 	// A timelapse download streams and can take minutes: no deadlines.
 	mux.Handle("GET /v1/timelapses/{task_id}/video", httpapi.Unbounded(httpapi.HandleTimelapseVideo(timelapses)))
@@ -976,6 +1013,9 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	feed.Close()
 	if bridges != nil {
 		bridges.Close()
+	}
+	if cad != nil {
+		cad.pages.CloseAll() // a step that is running ends
 	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("http shutdown", "error", err)

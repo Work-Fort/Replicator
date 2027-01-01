@@ -100,7 +100,13 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	}
 	var reqBody io.Reader
 	if in != nil {
-		b, err := json.Marshal(in)
+		var b []byte
+		var err error
+		if m, ok := in.(proto.Message); ok {
+			b, err = protojson.MarshalOptions{UseProtoNames: true}.Marshal(m)
+		} else {
+			b, err = json.Marshal(in)
+		}
 		if err != nil {
 			return 0, fmt.Errorf("daemon: encoding the request of %s: %w", path, err)
 		}
@@ -122,7 +128,7 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 		return 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}

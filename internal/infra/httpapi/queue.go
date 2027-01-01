@@ -238,10 +238,14 @@ func readStrict(w http.ResponseWriter, r *http.Request, in proto.Message, field,
 func writeQueueProblem(w http.ResponseWriter, err error) {
 	var conflict *domain.QueueConflict
 	var refusal *domain.CredentialRefusal
+	var cad *domain.CADConflict
 	out := &commonv1.Problem{}
 	if errors.As(err, &conflict) {
 		out.Type, out.Title, out.Status = errorTypePrefix+conflict.Code, http.StatusText(http.StatusConflict), http.StatusConflict
 		out.Detail, out.Code = conflict.Public(), conflict.Code
+	} else if errors.As(err, &cad) {
+		out.Type, out.Title, out.Status = errorTypePrefix+cad.Code, http.StatusText(http.StatusConflict), http.StatusConflict
+		out.Detail, out.Code = cad.Public(), cad.Code
 	} else {
 		p := problem(err)
 		out.Type, out.Title, out.Status, out.Detail = p.Type, p.Title, int32(p.Status), p.Detail

@@ -130,6 +130,8 @@ var sentinelMessages = []struct {
 	{ErrPrinterNotFound, "no such printer"},
 	{ErrArtifactNotFound, "no such artifact"},
 	{ErrJobNotFound, "no such print job"},
+	{ErrCADNotFound, "no such live design"},
+	{ErrCADPeer, "Chat or the preview service is not available: try again later"},
 	{ErrStopNotSent, "the emergency stop could not be sent, and will not be sent later: use the printer's own switch"},
 	{ErrBadRequest, "invalid request"},
 	{ErrTooLarge, "the file is larger than this daemon takes"},
