@@ -1,4 +1,4 @@
-import type { Artifact, FilamentEfficiency, PrintProgress, TemperatureReading } from '@workfort/proto';
+import type { Artifact, FilamentEfficiency, PrintProgress } from '@workfort/proto';
 import { copy } from './copy';
 
 const UNITS = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'] as const;
@@ -18,13 +18,8 @@ export function moment(at: Artifact['createdAt'], timeStyle: 'medium' | 'short' 
   return new Date(Number(at.seconds) * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle });
 }
 
-const degrees = (c: number) => `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(c)}°`;
-
-/** "219.8°" and "220°C": what it is, and what it should be. A heater that is off has no target, and the unit goes to the last. */
-export function temperature({ currentC, targetC }: TemperatureReading): { current: string; target?: string } {
-  const current = degrees(currentC ?? 0);
-  return targetC ? { current, target: `${degrees(targetC)}C` } : { current: `${current}C` };
-}
+/** "220°" */
+export const degrees = (c: number): string => `${Math.round(c)}°`;
 
 export function percent(n: number): string {
   return new Intl.NumberFormat(undefined, { style: 'percent' }).format(n / 100);
@@ -34,6 +29,14 @@ export function percent(n: number): string {
 export function layer(p: Pick<PrintProgress, 'currentLayer' | 'totalLayers'>): string {
   return [p.currentLayer, p.totalLayers].filter((n) => n !== undefined).join(' / ');
 }
+
+/** "Layer 63 of 150", or as much of it as is known. */
+export function layerOf({ currentLayer: at, totalLayers: all }: Pick<PrintProgress, 'currentLayer' | 'totalLayers'>): string {
+  return at === undefined ? '' : `${copy.printer.layer} ${at}${all ? ` ${copy.printer.of} ${all}` : ''}`;
+}
+
+/** "1 h 23 min left" */
+export const timeLeft = (seconds: bigint | undefined): string => (seconds === undefined ? '' : `${exactTime(seconds)} ${copy.printer.left}`);
 
 /** "1h 02m", and seconds only below a minute. */
 export function duration(seconds: bigint): string {

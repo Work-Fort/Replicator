@@ -1,6 +1,7 @@
 // The contract's values in words. A value that this build doesn't know reads
 // like UNSPECIFIED, and never as connected or current.
 import { ArtifactKind, JobStatus, PrinterDriver, PrinterState } from '@workfort/proto';
+import { copy } from './copy';
 
 // Not `default`: it is the accent, which may be green and look like all is well.
 export type Color = 'error' | 'warning' | 'caution' | 'success' | 'info';
@@ -21,6 +22,13 @@ export function driverLabel(driver: PrinterDriver): string {
     default:
       return 'Unknown driver';
   }
+}
+
+/** What a unit of spools is called, by its number from 0, when the printer gives it no name. */
+export function unitLabel(driver: PrinterDriver | undefined, unitId: number): string {
+  const words = copy.printer;
+  const kind = driver === PrinterDriver.ELEGOO_CC2 ? words.unitElegoo : driver === PrinterDriver.BAMBU_LAN ? words.unitBambu : words.unit;
+  return `${kind} ${unitId + 1}`;
 }
 
 export function stateLabel(state: PrinterState): Label {

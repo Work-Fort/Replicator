@@ -137,7 +137,7 @@ it('has no em dash in its words', () => {
 describe('printers', () => {
   it('shows a print large, with the way back and no control of it', async () => {
     one({
-      nozzle_temp: { current_c: 219.6, target_c: 220 },
+      nozzle_temp: { current_c: 180.4, target_c: 220 },
       bed_temp: { current_c: 60 },
       progress: { job_name: 'bracket', percent: 42, current_layer: 12, total_layers: 100, elapsed_seconds: '3723', remaining_seconds: '59' },
       exception_codes: [103, 7],
@@ -145,15 +145,14 @@ describe('printers', () => {
     await open(LIVE);
     const view = shown('Printer a');
     expect([...view.querySelectorAll('header a')].map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Printers', '/forts/home/replicator'],
       ['Printer a', '/forts/home/replicator/printers/a'],
     ]);
     expect(stateWords(view)).toEqual(['Printing']);
-    expect(heat(view)).toEqual(['Nozzle 219.6° 220°C', 'Bed 60°C']);
+    expect(heat(view)).toEqual(['Nozzle 180° 220°', 'Bed 60°']);
     expect(view.querySelector('h2')!.textContent).toBe('bracket');
     expect((view.querySelector('void-progress') as HTMLElement & { value: number }).value).toBe(42);
     expect(text(view.querySelector('[data-stage]')!)).toContain('42%');
-    expect(text(view)).toContain('Layer 12 / 100 · 42% · 1h 02m elapsed · 59s left');
+    expect(text(view)).toContain('Layer 12 of 100 · 42% · 1 h 02 min elapsed · 59 s left');
     expect(view.querySelector('void-alert')!.textContent).toBe('Alerts: 103, 7');
     expect(view.querySelector('void-select, void-button')).toBeNull();
     // What it has done isn't here, so it isn't asked for.
@@ -244,9 +243,9 @@ describe('printers', () => {
       await settle();
       expect(text(print)).not.toContain('Loading 3D preview...');
       expect(text(print)).toContain('42%');
-      expect(text(print)).toContain('Layer 84 / 200 · 1h 00m elapsed · 1h 23m left');
+      expect(text(print)).toContain('Layer 84 of 200 · 1 h elapsed · 1 h 23 min left');
       expect((print.querySelector('void-progress') as HTMLElement & { value: number }).value).toBe(42);
-      expect(heat(print)).toEqual(['Nozzle 219.8° 220°C', 'Bed 60° 60°C']);
+      expect(heat(print)).toEqual(['Nozzle 220°', 'Bed 60°']);
 
       // The view is left alone while the numbers beside it go on.
       const before = viewer();
@@ -280,7 +279,7 @@ describe('printers', () => {
       const mark = () => el.querySelector('[data-live]')?.getAttribute('data-live');
       /** Checks what is looked at, and that the way back is there only away from the print, which is `live`. */
       const looksAt = (n: number, live?: number) => {
-        expect([slider().value, readout()]).toEqual([n, `${n} / 200`]);
+        expect([slider().value, readout()]).toEqual([n, `Layer ${n} of 200`]);
         expect([back().length, mark()]).toEqual(live === undefined ? [0, undefined] : [1, String(live)]);
       };
       at(84);
@@ -306,7 +305,7 @@ describe('printers', () => {
       at(96);
       await poll();
       looksAt(30, 96);
-      expect(text(shown('Printer a'))).toContain('Layer 96 / 200');
+      expect(text(shown('Printer a'))).toContain('Layer 96 of 200');
       for (let n = 1; n <= 200; n++) {
         slider().dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value: n } }));
         await settle();
@@ -387,7 +386,7 @@ describe('printers', () => {
       expect(built()).toBe(String(layers[90]));
       for (const n of [1, 137, 200]) {
         await change(slider(), { value: n });
-        expect([built(), readout()]).toEqual([String(layers[n - 1]), `${n} / 200`]);
+        expect([built(), readout()]).toEqual([String(layers[n - 1]), `Layer ${n} of 200`]);
       }
       await press('Current progress');
       expect(built()).toBe(String(layers[90]));
@@ -403,7 +402,7 @@ describe('printers', () => {
       await open(LIVE);
       expect(built()).toBeNull();
       await load({ layers });
-      expect([built(), readout(), slider().min, slider().max]).toEqual([String(layers[49]), '50 / 200', 1, 200]);
+      expect([built(), readout(), slider().min, slider().max]).toEqual([String(layers[49]), 'Layer 50 of 200', 1, 200]);
       unmount(el);
 
       // Without a layer from the printer nothing is cut, and no layer is named, until the user picks one.
@@ -414,7 +413,7 @@ describe('printers', () => {
       await load({ layers });
       expect([built(), readout()]).toEqual([null, '42%']);
       await change(slider(), { value: 10 });
-      expect([built(), readout()]).toEqual([String(layers[9]), '10 / 200']);
+      expect([built(), readout()]).toEqual([String(layers[9]), 'Layer 10 of 200']);
       unmount(el);
 
       // A model has no layers of its own: it goes by the share of them.
@@ -453,9 +452,9 @@ describe('printers', () => {
       // Nor do the stage and the controls share a box.
       expect(stage.closest('void-card')).toBeNull();
       await change(view.querySelector('void-slider')!, { value: 150 });
-      expect(view.querySelector('output')!.textContent).toBe('150 / 200');
+      expect(view.querySelector('output')!.textContent).toBe('Layer 150 of 200');
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(view.querySelector('output')!.textContent).toBe('150 / 200');
+      expect(view.querySelector('output')!.textContent).toBe('Layer 150 of 200');
       expect(calls.filter((c) => c.method !== 'GET' && !c.url.includes('/download-link'))).toEqual([]);
     });
 

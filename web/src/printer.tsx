@@ -1,10 +1,13 @@
 // The page of one printer: what it does now, what it has done, and its care.
 // It has no control of a print.
 import {
+  LinkPhase,
   ObservationFreshness,
   PrinterControlAvailability,
   PrinterState,
+  type DailyPrintTime,
   type MaintenanceItem,
+  type PrinterDriver,
   type PrinterSpool,
   type PrinterStatsResponse,
   type PrinterStatus,
@@ -16,9 +19,9 @@ import { PrintTimeChart } from './chart';
 import type { Client } from './client';
 import { copy } from './copy';
 import { AccessCodeDialog, askDesktop, codeKeeper } from './credentials';
-import { day, efficiency, exactTime, grouped, hours, percent, since, weight } from './format';
+import { day, degrees, efficiency, exactTime, grouped, hours, layerOf, percent, since, timeLeft, weight } from './format';
 import { BackIcon, WarningIcon } from './icons';
-import { driverLabel, stateLabel } from './labels';
+import { driverLabel, stateLabel, unitLabel } from './labels';
 import { createSources, Live, POLL } from './live';
 import { createQuery } from './query';
 import { Thumbnail, type Stills } from './thumbnail';
@@ -31,6 +34,8 @@ export const STATS_POLL = 60_000;
 const LOW = 100;
 
 const isActive = (s: PrinterStatus | undefined) => s?.state === PrinterState.PRINTING || s?.state === PrinterState.PAUSED;
+/** Whether what the printer said last still holds. */
+const isConnected = (s: PrinterStatus | undefined) => s?.link?.phase === LinkPhase.UP && s.state !== PrinterState.OFFLINE;
 
 export function PrinterPage(props: { client: Client; stills: Stills; go: Go; id: string; live: boolean }) {
   const { client, id } = props;
@@ -99,11 +104,15 @@ export function PrinterPage(props: { client: Client; stills: Stills; go: Go; id:
       <header class="rp-head">
         <div>
           <div class="rp-crumbs rp-muted">
-            <Link go={props.go} to={{ view: 'printers' }} class="rp-back">
-              <BackIcon />
-              {copy.printers.heading}
-            </Link>
-            <Show when={props.live}>
+            <Show
+              when={props.live}
+              fallback={
+                <Link go={props.go} to={{ view: 'printers' }} class="rp-back">
+                  <BackIcon />
+                  {copy.printers.heading}
+                </Link>
+              }
+            >
               <Link go={props.go} to={{ view: 'printers', printer: id }} class="rp-back">
                 <BackIcon />
                 {name()}
@@ -168,23 +177,23 @@ export function PrinterPage(props: { client: Client; stills: Stills; go: Go; id:
         </Show>
         <Show when={stats.answer().failed}>
           <Notice color="error" onRetry={stats.reload}>
-            {copy.printers.error}
+            {words.statsError}
           </Notice>
         </Show>
         <Show when={stats.answer().data}>
           {(s) => (
             <>
-              <Spools spools={s().spools} />
+              <Spools spools={s().spools} driver={last()?.driver} live={isConnected(now())} />
               <Cards stats={s()} />
               <div class="rp-charts" data-alone={s().topUsers ? undefined : ''}>
                 <section class="rp-box">
                   <h2>{words.perDay}</h2>
-                  <Show when={s().dailyPrintTime.length > 0} fallback={<p class="rp-muted">{words.notKnown}</p>}>
+                  <Show when={hasDays(s())} fallback={<p class="rp-muted">{s().printsTotal === 0n ? words.noPrints : words.notKnown}</p>}>
                     <PrintTimeChart days={s().dailyPrintTime} />
                   </Show>
                 </section>
                 {/* Absent: the caller may not know who prints, and isn't told that there is something to know. */}
-                <Show when={s().topUsers}>{(top) => <People top={top()} />}</Show>
+                <Show when={s().topUsers}>{(top) => <People top={top()} prints={s().printsTotal} />}</Show>
               </div>
               <Show when={s().maintenance.length > 0 || keeper()}>
                 <section class="rp-box rp-tasks">
@@ -245,6 +254,10 @@ function TopNotice(props: { color: 'error' | 'caution'; title: string; body: str
   );
 }
 
+/** Whether there are days to draw. Without a print they are all empty. */
+const hasDays = (s: { dailyPrintTime: DailyPrintTime[]; printsTotal?: bigint }) =>
+  s.printsTotal === 0n ? s.dailyPrintTime.some((d) => d.durationS > 0n) : s.dailyPrintTime.length > 0;
+
 /** What the printer does, in one line. */
 function Current(props: { status: PrinterStatus; client: Client; stills: Stills; sources: ReturnType<ReturnType<typeof createSources>>; onLive: () => void }) {
   const s = () => props.status;
@@ -252,9 +265,7 @@ function Current(props: { status: PrinterStatus; client: Client; stills: Stills;
   const facts = () => {
     const p = progress();
     if (!p) return '';
-    const { currentLayer: at, totalLayers: all, remainingSeconds: left } = p;
-    const layers = at === undefined ? '' : `${words.layer} ${at}${all ? ` ${words.of} ${all}` : ''}`;
-    return [layers, left === undefined ? '' : `${exactTime(left)} ${words.left}`].filter(Boolean).join(' · ');
+    return [layerOf(p), timeLeft(p.remainingSeconds)].filter(Boolean).join(' · ');
   };
   const title = () => {
     if (isActive(s())) return progress()?.jobName || props.sources?.[0]?.filename || stateLabel(s().state).text;
@@ -297,7 +308,7 @@ function Current(props: { status: PrinterStatus; client: Client; stills: Stills;
           <For each={heat()} keyed={(t) => t.name}>
             {(t) => (
               <div data-heat>
-                <span class="rp-muted">{t().name}</span> <strong>{Math.round(t().c!)}°</strong>
+                <span class="rp-muted">{t().name}</span> <strong>{degrees(t().c!)}</strong>
               </div>
             )}
           </For>
@@ -329,11 +340,12 @@ export function spoolView(s: Pick<PrinterSpool, 'name' | 'material' | 'brand' | 
   };
 }
 
-function Spools(props: { spools: PrinterSpool[] }) {
+/** `live`: the printer is connected, so the slot in use is known. */
+function Spools(props: { spools: PrinterSpool[]; driver: PrinterDriver | undefined; live: boolean }) {
   const units = createMemo(() => {
     const all = new Map<number, PrinterSpool[]>();
     for (const s of props.spools) all.set(s.unitId, [...(all.get(s.unitId) ?? []), s]);
-    return [...all].map(([id, slots]) => ({ id, name: slots[0]!.unitName, slots }));
+    return [...all].map(([id, slots]) => ({ id, name: slots[0]!.unitName || unitLabel(props.driver, id), slots }));
   });
   return (
     <Show when={props.spools.length > 0}>
@@ -342,12 +354,12 @@ function Spools(props: { spools: PrinterSpool[] }) {
         <For each={units()} keyed={(u) => u.id}>
           {(unit) => (
             <>
-              <Show when={units().length > 1 && unit().name}>
+              <Show when={units().length > 1}>
                 <h3 class="rp-muted">{unit().name}</h3>
               </Show>
               <ul class="rp-slots">
                 <For each={unit().slots} keyed={(s: PrinterSpool) => s.slotNumber}>
-                  {(slot) => <Slot slot={slot()} />}
+                  {(slot) => <Slot slot={slot()} live={props.live} />}
                 </For>
               </ul>
             </>
@@ -358,16 +370,17 @@ function Spools(props: { spools: PrinterSpool[] }) {
   );
 }
 
-function Slot(props: { slot: PrinterSpool }) {
+function Slot(props: { slot: PrinterSpool; live: boolean }) {
   const s = () => props.slot;
+  const inUse = () => props.live && s().present && s().inUse;
   const view = () => spoolView(s());
   return (
-    <li class="rp-slot" data-used={s().present && s().inUse ? '' : undefined}>
+    <li class="rp-slot" data-used={inUse() ? '' : undefined}>
       <div class="rp-line">
         <span class="rp-muted">
           {words.slot} {s().slotNumber}
         </span>
-        <Show when={s().present && s().inUse}>
+        <Show when={inUse()}>
           <State label={{ text: words.inUse, color: 'info' }} />
         </Show>
       </div>
@@ -444,8 +457,8 @@ function Card(props: { label: string; value: string | undefined; children: JSX.E
   return (
     <section class="rp-box rp-card" data-card={props.label}>
       <span class="rp-muted">{props.label}</span>
-      <strong>{props.value ?? words.notKnown}</strong>
-      <Show when={props.value !== undefined}>
+      <Show when={props.value !== undefined} fallback={<span class="rp-unknown">{words.notKnown}</span>}>
+        <strong>{props.value}</strong>
         <div class="rp-muted">{props.children}</div>
       </Show>
     </section>
@@ -464,7 +477,8 @@ export function huesOf(names: string[]): number[] {
   });
 }
 
-function People(props: { top: PrinterTopUsers }) {
+/** `prints`: how many there were, with those that nobody is known for. */
+function People(props: { top: PrinterTopUsers; prints: bigint | undefined }) {
   const people = () => props.top.entries.slice(0, 5);
   const hues = () => huesOf(people().map((p) => p.displayName));
   const most = () => people().reduce((max, p) => Math.max(max, Number(p.durationS)), 1);
@@ -476,7 +490,7 @@ function People(props: { top: PrinterTopUsers }) {
           <p class="rp-muted">{since(props.top.countedSince)}</p>
         </Show>
       </div>
-      <Show when={people().length > 0} fallback={<p class="rp-muted">{words.noPrints}</p>}>
+      <Show when={people().length > 0} fallback={<p class="rp-muted">{props.prints ? words.notKnownWho : words.noPrints}</p>}>
         <ul class="rp-people">
           {/* Two people may have one name, so a place in the list is what tells them apart. */}
           <For each={people()} keyed={false}>

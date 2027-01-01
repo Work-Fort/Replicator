@@ -4,7 +4,7 @@ import { JobStatus, ObservationFreshness, PrinterState, type Artifact, type Prin
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { Client } from './client';
 import { copy } from './copy';
-import { moment, temperature } from './format';
+import { degrees, moment } from './format';
 import { isModel } from './preview';
 import { Progress } from './progress';
 import { createQuery } from './query';
@@ -75,7 +75,7 @@ export function Live(props: { client: Client; status: PrinterStatus; sources: Ar
           <Show when={title()}>
             <h2 style={{ 'font-size': 'var(--void-text-xl)', 'font-weight': '600', 'line-height': '1.25', 'overflow-wrap': 'anywhere' }}>{title()}</h2>
           </Show>
-          <Progress progress={progress()} paused={s().state === PrinterState.PAUSED} apart={sources() !== null} />
+          <Progress progress={progress()} paused={s().state === PrinterState.PAUSED} apart={sources() !== null} exact />
         </div>
         <Heat status={s()} />
       </div>
@@ -120,14 +120,19 @@ function Heat(props: { status: PrinterStatus }) {
 
 /** What it is leads; what it should be stands small beside it. */
 function HeatTile(props: { name: string; reading: TemperatureReading }) {
-  const shown = () => temperature(props.reading);
+  const current = () => degrees(props.reading.currentC ?? 0);
+  /** None for a heater that is off, or one that is as hot as it should be. */
+  const target = () => {
+    const { targetC } = props.reading;
+    return targetC && degrees(targetC) !== current() ? degrees(targetC) : undefined;
+  };
   return (
     <div data-heat style={{ display: 'grid', 'align-content': 'start', gap: 'var(--void-space-1)' }}>
       <span style={muted}>{props.name}</span>
       <span style={{ display: 'flex', 'align-items': 'baseline', gap: 'var(--void-space-2)', 'line-height': '1.1', 'font-variant-numeric': 'tabular-nums', 'white-space': 'nowrap' }}>
-        <strong style={{ 'font-size': 'clamp(var(--void-text-2xl), 2.2vw, var(--void-text-3xl))', 'font-weight': '700', 'letter-spacing': '-0.02em' }}>{shown().current}</strong>
-        <Show when={shown().target}>
-          <span data-target style={{ ...muted, 'font-weight': '400' }}>{shown().target}</span>
+        <strong style={{ 'font-size': 'clamp(var(--void-text-2xl), 2.2vw, var(--void-text-3xl))', 'font-weight': '700', 'letter-spacing': '-0.02em' }}>{current()}</strong>
+        <Show when={target()}>
+          <span data-target style={{ ...muted, 'font-weight': '400' }}>{target()}</span>
         </Show>
       </span>
     </div>

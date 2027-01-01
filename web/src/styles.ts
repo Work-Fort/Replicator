@@ -82,6 +82,7 @@ a.rp-row:hover { background: var(--void-color-bg-hover); }
 .rp-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--void-space-4); }
 .rp-card { display: grid; align-content: center; gap: var(--void-space-1); padding-block: var(--void-space-4); }
 .rp-card > strong { font-size: var(--void-text-2xl); font-weight: 600; line-height: 1.2; letter-spacing: -.01em; }
+.rp-unknown { color: var(--void-color-text-secondary); font-size: var(--void-text-base); font-weight: 400; line-height: 1.4; }
 .rp-lost > span { white-space: nowrap; }
 .rp-lost > .rp-change { display: block; }
 

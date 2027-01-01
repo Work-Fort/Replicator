@@ -31,7 +31,16 @@ export function askDesktop(printerId: string): boolean {
   return event.defaultPrevented;
 }
 
-const help = (driver: PrinterDriver) => (driver === PrinterDriver.ELEGOO_CC2 ? words.helpCC2 : undefined);
+function help(driver: PrinterDriver): string | undefined {
+  switch (driver) {
+    case PrinterDriver.ELEGOO_CC2:
+      return words.helpCC2;
+    case PrinterDriver.BAMBU_LAN:
+      return words.helpBambu;
+    default:
+      return undefined;
+  }
+}
 
 /** Why the code was not taken. `other` has no words of its own: the button says to try again. */
 type Failure = 'auth_failed' | 'serial_mismatch' | 'sealing_key_unconfigured' | 'unreachable' | 'managed_by_bridge' | 'other';

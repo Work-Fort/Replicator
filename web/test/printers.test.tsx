@@ -89,7 +89,7 @@ beforeEach(() => {
     const read = () => {
       if (call.path.includes('/stats')) return stats;
       if (call.path.includes('/jobs')) return {};
-      if (call.path.endsWith('/status')) return { status: { ...printer, freshness: 'OBSERVATION_FRESHNESS_FRESH', state: 'PRINTER_STATE_IDLE', management_mode: 'PRINTER_MANAGEMENT_MODE_DIRECT', ...status } };
+      if (call.path.endsWith('/status')) return { status: { ...printer, link: { phase: 'LINK_PHASE_UP' }, freshness: 'OBSERVATION_FRESHNESS_FRESH', state: 'PRINTER_STATE_IDLE', management_mode: 'PRINTER_MANAGEMENT_MODE_DIRECT', ...status } };
       return { printers: [printer] };
     };
     const a = call.method === 'GET' ? read() : await post(call);
@@ -215,12 +215,41 @@ describe('the page of a printer', () => {
     expect(el.querySelector('void-bar-chart')).toBeNull();
     expect(text(el.querySelector('[data-people]'))).toBe('Who prints the mostNo prints yet');
     expect(text()).not.toContain('Spools');
+    expect(el.querySelectorAll('.rp-card strong')).toHaveLength(0);
     unmount(el);
 
     stats = { ...FULL, print_time_counted_since: SINCE, filament_efficiency: { part_g: 80, supports_g: 20 } };
     await open();
     expect(text(card('Print time'))).toBe('Print time420 h 50 minSince Dec 3, 2026');
     expect(text(card('Filament efficiency'))).toBe('Filament efficiency80%0 g failed · 20 g supports');
+  });
+
+  it('tells no prints from prints that nobody is known for', async () => {
+    const perDay = () => text([...el.querySelectorAll('.rp-charts section')].find((s) => text(s).startsWith('Print time per day'))!);
+    const people = () => text(el.querySelector('[data-people]'));
+    const empty = { entries: [], counted_since: SINCE };
+    for (const days of [[], [{ date: '2026-12-29', duration_s: '0' }]]) {
+      stats = { ...FULL, prints_total: '0', daily_print_time: days, top_users: empty };
+      await open();
+      expect(text(card('Prints'))).toBe('Prints0Since Dec 3, 2026');
+      expect([perDay(), people()]).toEqual(['Print time per dayNo prints yet', 'Who prints the mostNo prints yet']);
+      unmount(el);
+    }
+    stats = { ...FULL, top_users: empty };
+    await open();
+    expect(people()).toBe('Who prints the mostNot known who printed');
+    unmount(el);
+    // The first print still runs: it has time, and isn't finished.
+    stats = { ...FULL, prints_total: '0' };
+    await open();
+    expect(el.querySelector('void-bar-chart')).not.toBeNull();
+  });
+
+  it('says that the statistics could not be loaded', async () => {
+    stats = 500;
+    await open();
+    expect(text(el.querySelector('article void-alert'))).toContain('Could not load the statistics.');
+    expect(text()).not.toContain('Could not load printers.');
   });
 
   it('leaves out who prints, and what only an owner may do', async () => {
@@ -276,6 +305,31 @@ describe('the page of a printer', () => {
     stats = { ...FULL, spools: [...first, slot(2, 1)] };
     await open();
     expect([...el.querySelectorAll('.rp-spools h3')].map((h) => h.textContent)).toEqual(['Unit 1', 'Unit 2']);
+  });
+
+  it('names several units as their maker does when they have no name', async () => {
+    stats = { ...FULL, spools: [0, 1].map((unit_id) => ({ unit_id, slot_number: 1, present: true })) };
+    for (const [driver, names] of [['ELEGOO_CC2', ['Canvas 1', 'Canvas 2']], ['BAMBU_LAN', ['AMS 1', 'AMS 2']], ['NEW', ['Unit 1', 'Unit 2']]] as const) {
+      status = { driver: `PRINTER_DRIVER_${driver}` };
+      await open();
+      expect([...el.querySelectorAll('.rp-spools h3')].map((h) => h.textContent)).toEqual(names);
+      unmount(el);
+    }
+  });
+
+  it('says of no spool that it is in use while the printer is not connected', async () => {
+    stats = { ...FULL, spools: [{ unit_id: 0, slot_number: 1, present: true, in_use: true, name: 'White', material: 'PLA', capacity_g: 1000, used_g: 380 }] };
+    for (const off of [
+      { link: { phase: 'LINK_PHASE_DOWN', reason: 'unauthorized' }, state: 'PRINTER_STATE_OFFLINE' },
+      { link: { phase: 'LINK_PHASE_CONNECTING' } },
+      { state: 'PRINTER_STATE_OFFLINE' },
+    ]) {
+      status = off;
+      await open();
+      const slot = el.querySelector('.rp-slot')!;
+      expect([text(slot), slot.hasAttribute('data-used')]).toEqual(['Slot 1WhitePLAAbout 620 g left', false]);
+      unmount(el);
+    }
   });
 
   it('says that it can only watch when Developer Mode is off, and for no other reason', async () => {
@@ -373,6 +427,13 @@ describe('TestPrinterCredentialMenuRouting', () => {
     expect(posts()).toEqual([{ method: 'POST', path: '/v1/printers/prt_a/credentials', body: { access_code: CODE } }]);
     expect(app.heard).toEqual([]);
     app.stop();
+  });
+
+  it('says where a Bambu printer shows its code', async () => {
+    status = { driver: 'PRINTER_DRIVER_BAMBU_LAN' };
+    await open();
+    await press('Update access code', codeRow());
+    expect(text(dialog())).toContain('You find it in the network settings on the printer.');
   });
 
   it('direct, and not allowed: has no way to it', async () => {
