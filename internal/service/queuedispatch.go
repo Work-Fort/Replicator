@@ -85,8 +85,11 @@ func (q *QueueService) dispatch(ctx context.Context, p *queuePrinter, d *dispatc
 			case !ok:
 				result(startLost, "")
 				return
+			case r.NotSent:
+				result(startNotSent, "")
+				return
 			case r.Lost:
-				result(startLost, "")
+				result(startLost, r.PrinterJobUUID)
 			case r.Accepted:
 				result(startAccepted, r.PrinterJobUUID)
 				return
@@ -183,7 +186,14 @@ func (q *QueueService) prepare(ctx context.Context, p *queuePrinter, d *dispatch
 	if !p.unbroken(d) {
 		return notSent("the printer changed before the upload", nil)
 	}
-	if err := q.withFile(ctx, a, d, func(r io.Reader) error {
+	if up, ok := p.driver.(domain.ArtifactUploader); ok {
+		if a.SHA256 != d.job.PrintableSHA256 {
+			return notSent("the file is not the one that was confirmed", nil)
+		}
+		if err := up.UploadArtifact(ctx, d.link, d.attemptID, *a); err != nil {
+			return notSent("the file did not get to the printer", err)
+		}
+	} else if err := q.withFile(ctx, a, d, func(r io.Reader) error {
 		return p.driver.Upload(ctx, d.link, domain.PrintFile{Name: d.filename(), Size: a.SizeBytes, Body: r})
 	}); err != nil {
 		return err

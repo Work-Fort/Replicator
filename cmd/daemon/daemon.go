@@ -13,6 +13,10 @@
 // What it serves and runs is handed the printer as a domain.PrinterReader, which
 // has no method that would. With actuation.enable the print queue, and nothing
 // else, also gets a driver that can.
+//
+// A printer on a user's own network is reached only over the bridge that the user
+// connects to the daemon (httpapi.BridgePath), which has no access to it otherwise.
+// Without actuation.enable those printers are status-only, too.
 package daemon
 
 import (
@@ -395,8 +399,9 @@ func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store domai
 // an earlier run. driver moves the daemon's own printer; nil, as it is unless
 // actuation.enable is set: nothing here can start, control or stop a print, so
 // the printer is never ready, and an emergency stop is answered with 503. The
-// simulated printers never get one.
-func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver domain.QueueDriver, store domain.Store, access *service.AccessControl, artifacts *service.ArtifactService, objects domain.ArtifactObjectReader, log *slog.Logger) (*service.QueueService, error) {
+// simulated printers never get one. The printers that users bridged are added with
+// them.
+func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver domain.QueueDriver, store domain.Store, access *service.AccessControl, printers *service.PrinterRegistry, artifacts *service.ArtifactService, objects *artifactfs.Storage, log *slog.Logger) (*service.QueueService, *service.BridgeService, error) {
 	queue := service.NewQueueService(service.QueueConfig{
 		Store: store, Auth: access, Artifacts: artifacts, Records: store, Objects: objects,
 		NewJobID: config.NewJobID, NewAttemptID: config.NewAttemptID, MaxAge: cfg.StatusMaxAge, Logger: log,
@@ -405,10 +410,18 @@ func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver dom
 	for _, id := range cfg.FakePrinters {
 		err = errors.Join(err, queue.Register(ctx, domain.PrinterInfo{ID: id, DisplayName: "Simulated printer", Driver: domain.DriverFake}, nil))
 	}
+	bridges := service.NewBridgeService(service.BridgeConfig{
+		Store: store, Auth: access, Links: objects, Printers: printers, Queue: queue,
+		NewSessionID: config.NewBridgeSessionID, NewCommandID: config.NewCommandID,
+		AllowControl: cfg.Actuation, LinkTTL: cfg.Artifacts.LinkTTL, Logger: log,
+	})
+	if err == nil {
+		err = bridges.Restore(ctx)
+	}
 	if err == nil {
 		err = queue.Recover(ctx)
 	}
-	return queue, err
+	return queue, bridges, err
 }
 
 // addOIDC has the signed tokens of the configured issuer accepted, if there is
@@ -525,6 +538,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// The print queues. Only they can get to move the printer, and only where
 	// the configuration says so.
 	var jobs *service.QueueService
+	var bridges *service.BridgeService
 	var mover *printer.QueueDriver
 	if artifacts != nil {
 		var driver domain.QueueDriver // a nil *printer.QueueDriver in it would not be nil
@@ -537,7 +551,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 			driver = mover
 			log.Warn("actuation.enable is set: the print queue can move the printer", "printer_id", primary)
 		}
-		if jobs, err = openQueue(ctx, cfg, primary, driver, store, access, artifacts, objects, log); err != nil {
+		if jobs, bridges, err = openQueue(ctx, cfg, primary, driver, store, access, printers, artifacts, objects, log); err != nil {
 			return fmt.Errorf("the print queues: %w", err)
 		}
 	}
@@ -678,7 +692,11 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", httpapi.HandleHealth(health{link, store}))
 	ui := httpapi.NewUI(cfg.UI)
-	mux.HandleFunc("GET /ui/health", httpapi.HandleManifest(cfg.Version, store, ui))
+	var wsPaths []string
+	if bridges != nil && cfg.OIDC.Enabled() { // nobody else can use it
+		wsPaths = []string{httpapi.BridgePath}
+	}
+	mux.HandleFunc("GET /ui/health", httpapi.HandleManifest(cfg.Version, store, ui, wsPaths...))
 	api := httpapi.Config{
 		Version: cfg.Version, Printers: printers, PrinterID: primary, Feed: feed, Status: p, Canvas: p, Files: p, Notifier: cfg.Notifier != nil,
 		Spools: spools, JamFallback: jamFallback, Timelapses: timelapses, Lifetime: lifetime, Maintenance: maintenance,
@@ -687,7 +705,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 		}),
 	}
 	if artifacts != nil {
-		api.Artifacts, api.Queue = artifacts, jobs
+		api.Artifacts, api.Queue, api.Bridge = artifacts, jobs, bridges
 	}
 	httpapi.Register(mux, api)
 	// A timelapse download streams and can take minutes: no deadlines.
@@ -762,8 +780,12 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	defer shutdownCancel()
 
 	// 1. Drain HTTP connections -- reject new requests, let in-flight
-	//    handlers finish. The status long polls are released at once.
+	//    handlers finish. The status long polls are released at once, and the
+	//    bridges are told to come back later.
 	feed.Close()
+	if bridges != nil {
+		bridges.Close()
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("http shutdown", "error", err)
 	}

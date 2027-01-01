@@ -125,6 +125,8 @@ func (f *StatusFeed) SetLink(s domain.LinkState) {
 	switch {
 	case s.Phase != domain.LinkDown:
 		f.reason = domain.ReasonUnknown
+	case s.Reason != domain.ReasonUnknown:
+		f.reason = s.Reason
 	case f.link.Up() && domain.LinkReasonOf(s.Err) == domain.ReasonUnknown:
 		f.reason = domain.ReasonDisconnected // it was up, whatever ended it
 	default:

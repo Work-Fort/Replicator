@@ -151,6 +151,8 @@ func RunBackend(t *testing.T, b Backend) {
 		"QueueList":                 testQueueList,
 		"QueueConcurrent":           testQueueConcurrent,
 		"QueueMigration":            testQueueMigration,
+		"BridgedPrinters":           testBridgedPrinters,
+		"BridgeMigration":           testBridgeMigration,
 	} {
 		// Each has a database of its own.
 		t.Run(name, func(t *testing.T) {

@@ -267,6 +267,16 @@ func optionsFromProto(o *replicatorv1.PrintOptions) *domain.PrintOptions {
 	return out
 }
 
+func optionsToProto(o domain.PrintOptions) *replicatorv1.PrintOptions {
+	out := &replicatorv1.PrintOptions{
+		BedType: o.BedType, BedLeveling: o.BedLeveling, BedLevelForce: o.BedLevelForce, Timelapse: o.Timelapse, AutoRefill: o.AutoRefill,
+	}
+	for _, m := range o.SlotMap {
+		out.SlotMap = append(out.SlotMap, &replicatorv1.SlotMapping{Tool: m.Tool, UnitId: m.UnitID, SlotId: m.SlotID})
+	}
+	return out
+}
+
 var jobStatusToProto = map[domain.JobStatus]replicatorv1.JobStatus{
 	domain.JobQueued:               replicatorv1.JobStatus_JOB_STATUS_QUEUED,
 	domain.JobAwaitingConfirmation: replicatorv1.JobStatus_JOB_STATUS_AWAITING_CONFIRMATION,
@@ -280,18 +290,12 @@ var jobStatusToProto = map[domain.JobStatus]replicatorv1.JobStatus{
 }
 
 func jobToProto(j *service.JobView) *replicatorv1.PrintJob {
-	o := j.Options
 	out := &replicatorv1.PrintJob{
 		JobId: j.ID, PrinterId: j.PrinterID, QueueVersion: j.QueueVersion, Position: int32(j.Position), Status: jobStatusToProto[j.Status],
 		PrintableArtifactId: j.PrintableArtifactID, PrintableSha256: j.PrintableSHA256,
-		Options: &replicatorv1.PrintOptions{
-			BedType: o.BedType, BedLeveling: o.BedLeveling, BedLevelForce: o.BedLevelForce, Timelapse: o.Timelapse, AutoRefill: o.AutoRefill,
-		},
+		Options:     optionsToProto(j.Options),
 		OptionsHash: j.OptionsHash, CreatedBy: j.CreatedBy, CreatedAt: timestamppb.New(j.CreatedAt), UpdatedAt: timestamppb.New(j.UpdatedAt),
 		DispatchFenceReason: j.FenceReason,
-	}
-	for _, m := range o.SlotMap {
-		out.Options.SlotMap = append(out.Options.SlotMap, &replicatorv1.SlotMapping{Tool: m.Tool, UnitId: m.UnitID, SlotId: m.SlotID})
 	}
 	if j.SourceArtifactID != "" {
 		out.SourceArtifactId = &j.SourceArtifactID

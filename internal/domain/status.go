@@ -144,6 +144,9 @@ type Status struct {
 	// Reported is everything the printer reported, under the printer's own
 	// names; for diagnostics.
 	Reported map[string]any
+	// Bridge is set for a status that came through a bridge. It then has all
+	// there is, and everything else here is empty.
+	Bridge *BridgeReport
 }
 
 type MachineStatus struct {

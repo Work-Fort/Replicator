@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
@@ -70,14 +72,18 @@ type QueueConfig struct {
 // QueueService keeps the print queue of each printer, and is the only thing
 // that starts, controls or stops a print.
 type QueueService struct {
-	cfg      QueueConfig
-	log      *slog.Logger
-	tokens   pageTokens
+	cfg    QueueConfig
+	log    *slog.Logger
+	tokens pageTokens
+
+	mu       sync.RWMutex // of the two below, and never held while anything waits
 	printers map[string]*queuePrinter
+	follow   func(*queuePrinter) // starts the work of one printer, nil unless Run runs
 }
 
 // NewQueueService returns the service without printers. Register adds them,
-// then Recover runs, then Run.
+// then Recover runs, then Run. A bridged printer that the store did not know can
+// be added later, too.
 func NewQueueService(cfg QueueConfig) *QueueService {
 	if cfg.NewToken == nil {
 		cfg.NewToken = func() string {
@@ -107,17 +113,54 @@ func NewQueueService(cfg QueueConfig) *QueueService {
 // Register adds a printer. Without a driver nothing can move it: it has a
 // queue, but is never ready and cannot be stopped from here.
 func (q *QueueService) Register(ctx context.Context, info domain.PrinterInfo, driver domain.QueueDriver) error {
+	return q.register(ctx, newQueuePrinter(info, driver))
+}
+
+// RegisterBridged adds a printer that is reached through a bridge. It cannot be
+// moved until SetControl allows it. Losing the link counts as a change of its
+// connection too, not only getting it.
+func (q *QueueService) RegisterBridged(ctx context.Context, info domain.PrinterInfo, driver domain.QueueDriver) error {
+	p := newQueuePrinter(info, driver)
+	p.bridged, p.control = true, false
+	return q.register(ctx, p)
+}
+
+func (q *QueueService) register(ctx context.Context, p *queuePrinter) error {
+	info, driver := p.info, p.driver
 	if driver != nil && info.Driver != domain.DriverFake && info.Driver != domain.DriverElegooCC2 {
 		return domain.Invalidf("printer %s: the queue cannot move a printer of this kind", info.ID)
 	}
-	if _, ok := q.printers[info.ID]; ok {
-		return domain.Invalidf("printer ID %q is given twice", info.ID)
+	twice := domain.Invalidf("printer ID %q is given twice", info.ID)
+	if q.printer(info.ID) != nil {
+		return twice
 	}
 	if err := q.cfg.Store.RegisterPrinter(ctx, info); err != nil {
 		return err
 	}
-	q.printers[info.ID] = newQueuePrinter(info, driver)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.printers[info.ID] != nil {
+		return twice
+	}
+	q.printers[info.ID] = p
+	if q.follow != nil {
+		q.follow(p)
+	}
 	return nil
+}
+
+// printer returns the printer with that ID, or nil.
+func (q *QueueService) printer(id string) *queuePrinter {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.printers[id]
+}
+
+// all returns every printer.
+func (q *QueueService) all() []*queuePrinter {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return slices.Collect(maps.Values(q.printers))
 }
 
 // JobView is a job as a caller sees it.
@@ -217,7 +260,7 @@ func (q *QueueService) mayRead(ctx context.Context, c domain.Caller, printerID s
 // onPrinter runs a call about a printer: access first, then run. A refusal is
 // audited.
 func (q *QueueService) onPrinter(ctx context.Context, c domain.Caller, id string, need call, run func(p *queuePrinter) error) (err error) {
-	p := q.printers[id]
+	p := q.printer(id)
 	if p == nil {
 		return domain.ErrPrinterNotFound
 	}
@@ -240,7 +283,7 @@ func (q *QueueService) onJob(ctx context.Context, c domain.Caller, id string, ne
 	if err != nil {
 		return err
 	}
-	p := q.printers[j.PrinterID]
+	p := q.printer(j.PrinterID)
 	if p == nil {
 		return domain.ErrJobNotFound
 	}
@@ -321,16 +364,16 @@ func (q *QueueService) Get(ctx context.Context, c domain.Caller, id string) (*Jo
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return nil, err
 	}
-	if err != nil || q.printers[j.PrinterID] == nil || !q.mayRead(ctx, c, j.PrinterID) {
+	if err != nil || q.printer(j.PrinterID) == nil || !q.mayRead(ctx, c, j.PrinterID) {
 		return nil, domain.ErrJobNotFound
 	}
-	return q.view(ctx, q.printers[j.PrinterID], id)
+	return q.view(ctx, q.printer(j.PrinterID), id)
 }
 
 // List returns a page of a printer's jobs. It fails with
 // domain.ErrPrinterNotFound or domain.ErrBadPage.
 func (q *QueueService) List(ctx context.Context, c domain.Caller, printerID string, size func() (int, error), token string) (JobPage, error) {
-	p := q.printers[printerID]
+	p := q.printer(printerID)
 	if p == nil || !q.mayRead(ctx, c, printerID) {
 		return JobPage{}, domain.ErrPrinterNotFound
 	}
@@ -803,7 +846,7 @@ func (q *QueueService) command(ctx context.Context, c domain.Caller, p *queuePri
 			return domain.ErrJobState
 		case resume && (j.PauseConsumed || in.PauseGeneration != j.PauseGen || in.ConnectionGeneration != j.PauseConn || j.PauseConn != tx.ConnGen):
 			return domain.ErrResumeStale
-		case !seen.fresh, resume && !seen.obs.Resumable():
+		case !seen.fresh, !seen.control, resume && !seen.obs.Resumable():
 			return domain.ErrPrinterNotReady
 		}
 		match, _, err := correlate(tx, seen.obs, j)
@@ -866,7 +909,7 @@ func (q *QueueService) command(ctx context.Context, c domain.Caller, p *queuePri
 // is over from the moment it is authorized, whether or not it can be sent. It
 // fails with domain.ErrStopNotSent, and is then not kept for later.
 func (q *QueueService) EmergencyStop(ctx context.Context, c domain.Caller, printerID string, read func() error) error {
-	p := q.printers[printerID]
+	p := q.printer(printerID)
 	if p == nil {
 		return domain.ErrPrinterNotFound
 	}

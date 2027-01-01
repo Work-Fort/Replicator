@@ -64,8 +64,8 @@ const statusHeadless = 267
 
 // HandleManifest serves GET /ui/health: what the service is, for Pylon and
 // Scope, and which build of the UI it has. Whether a printer is connected is
-// not its business.
-func HandleManifest(version string, checker domain.HealthChecker, ui UI) http.HandlerFunc {
+// not its business. wsPaths are the WebSockets that it serves.
+func HandleManifest(version string, checker domain.HealthChecker, ui UI, wsPaths ...string) http.HandlerFunc {
 	healthy, hash := statusHeadless, (*string)(nil)
 	if ui.hash != "" {
 		healthy, hash = http.StatusOK, &ui.hash
@@ -78,7 +78,7 @@ func HandleManifest(version string, checker domain.HealthChecker, ui UI) http.Ha
 		}
 		writeProto(w, code, &commonv1.ServiceManifest{
 			Name: "replicator", Label: "3D Printers", Route: "/replicator", Display: "nav",
-			Version: &version, Status: &status, UiHash: hash,
+			Version: &version, Status: &status, UiHash: hash, WsPaths: wsPaths,
 		})
 	}
 }
