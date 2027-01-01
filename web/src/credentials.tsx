@@ -42,6 +42,9 @@ function help(driver: PrinterDriver): string | undefined {
   }
 }
 
+/** What to know before connecting again. A Bambu Lab printer that was replaced has to be added anew. */
+const againBody = (driver: PrinterDriver) => (driver === PrinterDriver.BAMBU_LAN ? words.againBodyBambu : words.againBody);
+
 /** Why the code was not taken. `other` has no words of its own: the button says to try again. */
 type Failure = 'auth_failed' | 'serial_mismatch' | 'sealing_key_unconfigured' | 'unreachable' | 'managed_by_bridge' | 'other';
 const KNOWN: readonly string[] = ['auth_failed', 'serial_mismatch', 'sealing_key_unconfigured', 'unreachable', 'managed_by_bridge'] satisfies Failure[];
@@ -111,7 +114,7 @@ export function AccessCodeDialog(props: {
       <void-dialog-body>
         <void-stack>
           <Show when={props.again}>
-            <p>{words.againBody}</p>
+            <p>{againBody(props.printer.driver)}</p>
           </Show>
           <void-field label={props.again ? words.code : words.newCode} prop:error={error() ?? ''}>
             <void-input

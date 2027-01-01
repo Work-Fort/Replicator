@@ -6,7 +6,7 @@ import { RequestError, type Client, type Waiting } from './client';
 import { copy } from './copy';
 import { on } from './events';
 import { moment } from './format';
-import { createFiles, JobNotice } from './jobs';
+import { createFiles, JobNotice, needsDeveloperMode } from './jobs';
 import { jobLabel } from './labels';
 import { isModel } from './preview';
 import { createSeen } from './query';
@@ -55,15 +55,34 @@ const JobName = (props: { children: string }) => (
   <p style={{ 'font-size': 'var(--void-text-lg)', 'font-weight': '600', 'line-height': '1.3', 'overflow-wrap': 'anywhere' }}>{props.children}</p>
 );
 
-const refusal = (why: unknown) => (why instanceof RequestError && why.status === 403 ? words.confirmHumanRequired : words.confirmError);
+/** The code of a start that failed for want of Developer Mode. */
+const DEVELOPER_MODE_OFF = 'developer_mode_off';
+
+function refusal(why: unknown): string {
+  if (!(why instanceof RequestError)) return words.confirmError;
+  if (why.code === DEVELOPER_MODE_OFF) return words.confirmDeveloperMode;
+  return why.status === 403 ? words.confirmHumanRequired : words.confirmError;
+}
+
+/** Does a step of a start. The service says only that the printer is not ready, so the printer's status has to say why. */
+async function startStep<T>(client: Client, printer: string, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (why) {
+    if (why instanceof RequestError && why.code === 'printer_not_ready' && needsDeveloperMode(await client.status(printer).catch(() => undefined))) {
+      throw new RequestError(why.status, DEVELOPER_MODE_OFF);
+    }
+    throw why;
+  }
+}
 
 /** Asks a person to look at the bed. Each challenge needs its own look, so the box is empty again with every new one. */
-export function ConfirmDialog(props: DialogProps & { job: PrintJob; printer: string }) {
+export function ConfirmDialog(props: DialogProps & { job: PrintJob; printer: string; onStarted: (job: PrintJob | undefined) => void }) {
   const { client, job } = props;
   const [checked, setChecked] = createSignal(false, { ownedWrite: true });
   const { name } = createFiles(client, () => job);
   const { loading, value, failure, load } = createRead(async (signal): Promise<ConfirmationChallenge> => {
-    const c = await client.challenge(job.jobId, signal);
+    const c = await startStep(client, job.printerId, () => client.challenge(job.jobId, signal));
     // What is confirmed has to be what is shown.
     if (c.jobId !== job.jobId || c.printerId !== job.printerId || c.printableSha256 !== job.printableSha256 || c.optionsHash !== job.optionsHash) {
       throw new RequestError(409);
@@ -84,7 +103,8 @@ export function ConfirmDialog(props: DialogProps & { job: PrintJob; printer: str
       run={async () => {
         const challenge = value();
         if (!challenge || !checked()) throw new RequestError(0);
-        await client.confirmStart(challenge);
+        const { onStarted } = props;
+        onStarted(await startStep(client, job.printerId, () => client.confirmStart(challenge)));
       }}
       onRetry={again}
       onSettled={props.onSettled}

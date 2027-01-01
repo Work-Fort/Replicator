@@ -1,5 +1,5 @@
 // What the queue and its dialogs share about a job.
-import { JobStatus, type Artifact, type PrintJob } from '@workfort/proto';
+import { JobStatus, PrinterControlAvailability, PrinterDriver, type Artifact, type PrinterStatus, type PrintJob } from '@workfort/proto';
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import type { Client } from './client';
 import { copy } from './copy';
@@ -41,10 +41,21 @@ export function createFiles(client: Client, job: () => PrintJob | undefined, ask
   return { name, source, model };
 }
 
-/** What a person has to know before they do anything with the job. */
-export function JobNotice(props: { status: JobStatus }) {
+/**
+ * Whether Developer Mode can be why a printer starts nothing. A Bambu Lab
+ * printer either says that it is off, or doesn't say: then it is unavailable.
+ */
+export const needsDeveloperMode = (s: PrinterStatus | undefined) =>
+  s?.driver === PrinterDriver.BAMBU_LAN &&
+  (s.controlAvailability === PrinterControlAvailability.DEVELOPER_MODE_OFF || s.controlAvailability === PrinterControlAvailability.UNAVAILABLE);
+
+/** What a person has to know before they do anything with the job. `refused`: its start was, for want of Developer Mode. */
+export function JobNotice(props: { status: JobStatus; refused?: boolean }) {
   return (
     <>
+      <Show when={props.refused}>
+        <Notice color="error">{words.confirmDeveloperMode}</Notice>
+      </Show>
       <Show when={props.status === JobStatus.AWAITING_CONFIRMATION}>
         <Notice color="warning" quiet>{words.awaitingNotice}</Notice>
       </Show>

@@ -535,6 +535,16 @@ describe('TestPrinterCredentialMenuRouting', () => {
     expect(dialog()).toBeNull();
   });
 
+  it('says of a Bambu printer that a new one has to be added', async () => {
+    status = { driver: 'PRINTER_DRIVER_BAMBU_LAN', link: { phase: 'LINK_PHASE_DOWN', reason: 'serial_mismatch' } };
+    await open();
+    await press('Connect again', notice());
+    expect(text(dialog())).toContain(
+      'Connect to this printer again?WorkshopA different printer answered. Only continue if you reset this printer yourself. If you replaced it, remove it here and add the new one.',
+    );
+    expect(text(dialog())).not.toContain('reset or replaced');
+  });
+
   it('connects again only after the question, with a code and never by force', async () => {
     status = { link: { phase: 'LINK_PHASE_DOWN', reason: 'serial_mismatch' } };
     await open();
