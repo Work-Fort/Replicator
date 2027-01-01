@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"path"
 	"sync"
 	"time"
@@ -75,7 +77,7 @@ func (d *QueueDriver) at(conn uint64) (*Client, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.client == nil || d.gen != conn {
-		return nil, fmt.Errorf("%w: that connection is over", domain.ErrNotSent)
+		return nil, fmt.Errorf("%w: that connection is over (%w)", domain.ErrNotSent, domain.ErrNotConnected)
 	}
 	return d.client, nil
 }
@@ -115,8 +117,12 @@ func (d *QueueDriver) pauseCause(o domain.DriverObservation) domain.PauseCause {
 		if p.seen = true; p.accepted {
 			return domain.PauseCauseRequested
 		}
-	case p.seen:
+	case p.seen && p.accepted:
 		d.pause = nil // that pause is over
+	default:
+		// A pause that ended before the printer accepted this one was another:
+		// the one that was asked for is still to come.
+		p.seen = false
 	}
 	return domain.PauseCauseUnknown
 }
@@ -141,6 +147,25 @@ func (d *QueueDriver) Upload(ctx context.Context, conn uint64, f domain.PrintFil
 	return c.UploadFile(ctx, file, f.Name, &domain.UploadOptions{Progress: func(_, _ int64) bool {
 		_, err := d.at(conn)
 		return err == nil
+	}})
+}
+
+// UploadVia stores a file on the printer over hc. It goes on from one part of
+// the file to the next only while the connection is the same and proceed, asked
+// each time, has no error. Once the printer has all of it, neither matters.
+func (d *QueueDriver) UploadVia(ctx context.Context, conn uint64, hc *http.Client, r io.ReadSeeker, name string, proceed func() error) error {
+	c, err := d.at(conn)
+	if err != nil {
+		return err
+	}
+	d.setUpload(conn, uploadRunning)
+	defer d.setUpload(conn, uploadOver)
+	return c.uploadVia(ctx, hc, r, name, &domain.UploadOptions{Progress: func(sent, total int64) bool {
+		if sent == total {
+			return true
+		}
+		_, err := d.at(conn)
+		return err == nil && proceed() == nil
 	}})
 }
 
@@ -179,97 +204,177 @@ func startParams(c domain.StartCommand) (domain.StartPrintParams, error) {
 	return p, nil
 }
 
-// SendStart implements domain.QueueDriver.
-func (d *QueueDriver) SendStart(conn uint64, c domain.StartCommand) (<-chan domain.StartReply, error) {
+// Sent is a command that was handed to the connection.
+type Sent struct {
+	s    *sending
+	done chan struct{}
+	err  error // set before done is closed
+}
+
+// Done is closed once it is known what became of the command.
+func (s *Sent) Done() <-chan struct{} { return s.done }
+
+// Err is what became of the command, once Done is closed: nil if the printer
+// took it, a *PrinterError with the printer's answer if not, domain.ErrNotSent
+// if it never left. After any other error it may have been carried out.
+func (s *Sent) Err() error { return s.err }
+
+// Withdraw takes the command back if it has not left yet, which ends it with
+// domain.ErrNotSent, and reports whether it did.
+func (s *Sent) Withdraw() bool {
+	if !s.s.cn.out.withdraw(s.s.id) {
+		return false
+	}
+	s.s.c.fail(s.s.id, fmt.Errorf("%w: withdrawn", domain.ErrNotSent))
+	return true
+}
+
+// begin hands a command to connection conn. gate is asked right before it
+// leaves (nil: nothing is). apply is that of Client.call, then is called with
+// the outcome before the command is done.
+func (d *QueueDriver) begin(conn uint64, m Method, params any, gate func() error, apply func(json.RawMessage), then func(error)) (*Sent, error) {
+	cl, err := d.at(conn)
+	if err != nil {
+		return nil, err
+	}
+	s, err := cl.send(m, params, m == MethodUrgentStop, gate, apply)
+	if err != nil {
+		return nil, err
+	}
+	out := &Sent{s: s, done: make(chan struct{})}
+	go func() {
+		if out.err = s.wait(); out.err != nil {
+			d.log.Warn("the printer did not confirm a command", "method", m, "error", out.err)
+		}
+		if then != nil {
+			then(out.err)
+		}
+		close(out.done)
+	}()
+	return out, nil
+}
+
+// BeginStart starts a print, with the options as they are.
+func (d *QueueDriver) BeginStart(conn uint64, c domain.StartCommand, gate func() error) (*Sent, error) {
 	p, err := startParams(c)
 	if err != nil {
 		return nil, err
 	}
-	cl, err := d.at(conn)
-	if err != nil {
-		return nil, err
+	s, err := d.begin(conn, MethodStartPrint, startPrintParamsToWire(p), gate, nil, nil)
+	if err == nil {
+		d.forgetPause()
 	}
-	s, err := cl.send(MethodStartPrint, startPrintParamsToWire(p), false, nil)
-	if err != nil {
-		return nil, err
-	}
-	d.forgetPause()
-	replies := make(chan domain.StartReply, 1)
-	go func() {
-		defer close(replies)
-		err := s.wait(MethodStartPrint)
-		if err != nil {
-			d.log.Warn("the printer did not confirm a start", "error", err)
-		}
-		// What refuses a start is an error the printer names. After an unknown
-		// one, or none, the print may be running.
-		var refused *PrinterError
-		known := errors.As(err, &refused) && refused.Code != CodeUnknownError
-		replies <- domain.StartReply{Accepted: err == nil, Lost: err != nil && !known}
-	}()
-	return replies, nil
+	return s, err
 }
 
-// SendPause implements domain.QueueDriver.
-func (d *QueueDriver) SendPause(conn uint64) error {
+// BeginPause pauses the print.
+func (d *QueueDriver) BeginPause(conn uint64, gate func() error) (*Sent, error) {
 	cl, err := d.at(conn)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p := &pauseRequest{asked: time.Now()}
 	d.mu.Lock()
 	d.pause = p
 	d.mu.Unlock()
-	s, err := cl.send(MethodPausePrint, nil, false, func(json.RawMessage) {
+	s, err := d.begin(conn, MethodPausePrint, nil, gate, func(json.RawMessage) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		p.accepted = true
-	})
-	if err != nil {
-		d.forgetPause()
-		return err
-	}
-	go func() {
-		if err := s.wait(MethodPausePrint); err != nil {
-			d.log.Warn("the printer did not confirm a command", "method", MethodPausePrint, "error", err)
+	}, func(err error) {
+		if err != nil {
 			return
 		}
 		// The pause may have been reported before it was confirmed. Asking for the
 		// status shows it again, now with its cause.
-		ctx, cancel := context.WithTimeout(context.Background(), DefaultRequestTimeout)
-		defer cancel()
-		_, _ = cl.Status(ctx)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), DefaultRequestTimeout)
+			defer cancel()
+			_, _ = cl.Status(ctx)
+		}()
+	})
+	if err != nil {
+		d.forgetPause()
+	}
+	return s, err
+}
+
+// BeginResume resumes the print.
+func (d *QueueDriver) BeginResume(conn uint64, gate func() error) (*Sent, error) {
+	return d.beginLifecycle(conn, MethodResumePrint, gate)
+}
+
+// BeginCancel cancels the print.
+func (d *QueueDriver) BeginCancel(conn uint64, gate func() error) (*Sent, error) {
+	return d.beginLifecycle(conn, MethodCancelPrint, gate)
+}
+
+// BeginEmergencyStop stops the printer. It overtakes the commands that have not
+// left yet, which are then never sent.
+func (d *QueueDriver) BeginEmergencyStop(conn uint64, gate func() error) (*Sent, error) {
+	return d.beginLifecycle(conn, MethodUrgentStop, gate)
+}
+
+func (d *QueueDriver) beginLifecycle(conn uint64, m Method, gate func() error) (*Sent, error) {
+	s, err := d.begin(conn, m, nil, gate, nil, nil)
+	if err == nil {
+		d.forgetPause()
+	}
+	return s, err
+}
+
+// BeginAutoRefill changes the setting of the printer, in order with the other
+// commands.
+func (d *QueueDriver) BeginAutoRefill(conn uint64, on bool, gate func() error) (*Sent, error) {
+	return d.begin(conn, MethodSetAutoRefill, map[string]bool{"auto_refill": on}, gate, nil, nil)
+}
+
+// SendStart implements domain.QueueDriver.
+func (d *QueueDriver) SendStart(conn uint64, c domain.StartCommand) (<-chan domain.StartReply, error) {
+	s, err := d.BeginStart(conn, c, nil)
+	if err != nil {
+		return nil, err
+	}
+	replies := make(chan domain.StartReply, 1)
+	go func() {
+		defer close(replies)
+		<-s.Done()
+		replies <- domain.StartReply{Accepted: s.Err() == nil, Lost: s.Err() != nil && !Refused(s.Err())}
 	}()
-	return nil
+	return replies, nil
+}
+
+// Refused reports whether err is the printer's answer that it did not take a
+// command. What refuses one is an error the printer names. After an unknown
+// one, or no answer, the command may have been carried out.
+func Refused(err error) bool {
+	var pe *PrinterError
+	if errors.As(err, &pe) {
+		return pe.Code != CodeUnknownError
+	}
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return he.Code != CodeSuccess && he.Code != CodeUnknownError || he.StatusCode >= 400 && he.StatusCode < 500
+	}
+	return false
+}
+
+// SendPause implements domain.QueueDriver.
+func (d *QueueDriver) SendPause(conn uint64) error {
+	_, err := d.BeginPause(conn, nil)
+	return err
 }
 
 // SendResume implements domain.QueueDriver.
-func (d *QueueDriver) SendResume(conn uint64) error { return d.command(conn, MethodResumePrint) }
-
-// SendCancel implements domain.QueueDriver.
-func (d *QueueDriver) SendCancel(conn uint64) error { return d.command(conn, MethodCancelPrint) }
-
-func (d *QueueDriver) command(conn uint64, m Method) error {
-	cl, err := d.at(conn)
-	if err != nil {
-		return err
-	}
-	s, err := cl.send(m, nil, false, nil)
-	if err != nil {
-		return err
-	}
-	d.forgetPause()
-	d.report(s, m)
-	return nil
+func (d *QueueDriver) SendResume(conn uint64) error {
+	_, err := d.BeginResume(conn, nil)
+	return err
 }
 
-// report logs a command that the printer did not confirm.
-func (d *QueueDriver) report(s *sending, m Method) {
-	go func() {
-		if err := s.wait(m); err != nil {
-			d.log.Warn("the printer did not confirm a command", "method", m, "error", err)
-		}
-	}()
+// SendCancel implements domain.QueueDriver.
+func (d *QueueDriver) SendCancel(conn uint64) error {
+	_, err := d.BeginCancel(conn, nil)
+	return err
 }
 
 func (d *QueueDriver) forgetPause() {
@@ -286,12 +391,16 @@ func (d *QueueDriver) SendEmergencyStop(ctx context.Context) error {
 	if cl == nil {
 		return domain.ErrNotConnected
 	}
-	s, err := cl.send(MethodUrgentStop, nil, true, nil)
+	s, err := cl.send(MethodUrgentStop, nil, true, nil, nil)
 	if err != nil {
 		return err
 	}
 	d.forgetPause()
-	d.report(s, MethodUrgentStop)
+	go func() {
+		if err := s.wait(); err != nil {
+			d.log.Warn("the printer did not confirm a command", "method", MethodUrgentStop, "error", err)
+		}
+	}()
 	select {
 	case err := <-s.sent:
 		return err

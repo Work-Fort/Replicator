@@ -63,18 +63,22 @@ func (c *Client) Attributes(ctx context.Context) (*domain.Attributes, error) {
 // by the time this goroutine runs again, pushes newer than the response may
 // already have been merged and sent to the subscriber.
 func (c *Client) Status(ctx context.Context) (*domain.Status, error) {
+	f := c.status.begin()
+	defer c.status.end(f)
+	apply := func(raw json.RawMessage) { c.applyFullStatus(f, raw) }
 	var raw json.RawMessage
-	if err := c.call(ctx, MethodGetBasicInfo, nil, &raw, c.applyFullStatus); err != nil {
+	if err := c.call(ctx, MethodGetBasicInfo, nil, &raw, apply); err != nil {
 		return nil, err
 	}
 	return DecodeStatus(raw)
 }
 
-// applyFullStatus resets the push-merge cache to a full status result and
-// sends it to the subscriber. It runs on the delivery goroutine, so the full
-// status and the pushes are applied and emitted in the order they arrived.
-func (c *Client) applyFullStatus(raw json.RawMessage) {
-	if err := c.status.setFull(raw, c.emitStatus); err != nil {
+// applyFullStatus resets the push-merge cache to the result of f (see
+// statusCache.setFull) and sends it to the subscriber. It runs on the delivery
+// goroutine, so the full status and the pushes are applied and emitted in the
+// order they arrived.
+func (c *Client) applyFullStatus(f *statusFetch, raw json.RawMessage) {
+	if err := c.status.setFull(f, raw, c.emitStatus); err != nil {
 		c.log.Warn("replicator: decoding status", "err", err)
 	}
 }

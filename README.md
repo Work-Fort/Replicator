@@ -45,6 +45,10 @@ The printer protocol is in
 how the slicer is run is in the
 [elegooslicer README](internal/infra/elegooslicer/README.md).
 
+Other Go programs can import [`pkg/driver/cc2`](pkg/driver/cc2), the driver for
+bridging a printer on a user's own network. It is read-only unless its caller
+allows control, and sends the access code only to the printer it was paired with.
+
 ## Install
 
 You need Go (the version in `go.mod`). The same binary is installed on the

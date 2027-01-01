@@ -237,3 +237,29 @@ func TestQueueDriverEmergencyStopOvertakes(t *testing.T) {
 		t.Errorf("%d commands were sent, want the cancel and one stop", n)
 	}
 }
+
+// A pause that is over before the printer accepted the one that was asked for
+// was another one. One that is over after that is the one asked for.
+func TestQueueDriverPauseSeenBeforeAccepted(t *testing.T) {
+	paused, printing := machineStatus(domain.StatePrinting, domain.SubPaused), machineStatus(domain.StatePrinting, domain.SubPrinting)
+	d, _, _ := newDriver(t)
+	p := &pauseRequest{asked: time.Now()}
+	d.pause = p
+	if d.Observe(paused).Resumable() {
+		t.Error("resumable before the printer accepted the pause")
+	}
+	d.Observe(printing)
+	p.accepted = true
+	if !d.Observe(paused).Resumable() {
+		t.Error("the accepted pause is not known as asked for")
+	}
+
+	p = &pauseRequest{asked: time.Now()}
+	d.pause = p
+	d.Observe(paused)
+	p.accepted = true
+	d.Observe(printing)
+	if d.Observe(paused).Resumable() {
+		t.Error("a later pause is taken for the one that was asked for")
+	}
+}

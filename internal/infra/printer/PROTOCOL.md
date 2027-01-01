@@ -49,7 +49,7 @@ The client limit itself is not in any Elegoo source and is unconfirmed.
 
 | Method | Topic | Handling | Source |
 |---|---|---|---|
-| 6000 status delta | `api_status` (also accepted on `api_response`) | Deep-merged into the last full 1002 result: objects merge, arrays and scalars overwrite, `exception_code` is replaced whole. Dropped until a full status exists. A push is continuous when its `id` is the previous id + 1 or 0. After 5 non-continuous pushes, drop the push and re-request 1002. A 1002 result and the pushes are applied, and passed to `OnStatus`, in the order they arrive. | EL `handlePrinterStatus`, `mergeStatusUpdateJson`, `checkStatusEventContinuity` |
+| 6000 status delta | `api_status` (also accepted on `api_response`) | Deep-merged into the last full 1002 result: objects merge, arrays and scalars overwrite, `exception_code` is replaced whole. Dropped until a full status exists. A push is continuous when its `id` is the previous id + 1 or 0. After 5 non-continuous pushes, drop the push and re-request 1002. A 1002 result and the pushes are applied, and passed to `OnStatus`, in the order they arrive. A 1002 result can have been composed before a push that arrived ahead of it, so what was pushed since the request is merged over the result, and a result is dropped once that of a later request was applied. | EL `handlePrinterStatus`, `mergeStatusUpdateJson`, `checkStatusEventContinuity` |
 | 6008 attributes | same | Passed to `OnAttributes` | EL `convertToEvent` |
 
 ## Methods

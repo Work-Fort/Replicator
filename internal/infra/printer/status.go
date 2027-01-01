@@ -16,6 +16,37 @@ type statusCache struct {
 	full          map[string]any // nil until a full status arrives
 	lastID        int64          // last 6000 id, -1 if none
 	nonContinuous int
+
+	fetches   map[*statusFetch]struct{} // the full statuses on their way
+	fetchSeq  int64                     // of the last fetch that began
+	appliedBy int64                     // of the latest fetch that was applied
+}
+
+// statusFetch is a request for the full status. The printer composes its answer
+// some time before it arrives, so a push that arrives first can be newer.
+type statusFetch struct {
+	seq int64
+	// pushed are the deltas that arrived since the request, in order.
+	pushed []json.RawMessage
+}
+
+// begin notes that a full status is about to be requested. end has to follow.
+func (s *statusCache) begin() *statusFetch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fetchSeq++
+	f := &statusFetch{seq: s.fetchSeq}
+	if s.fetches == nil {
+		s.fetches = make(map[*statusFetch]struct{})
+	}
+	s.fetches[f] = struct{}{}
+	return f
+}
+
+func (s *statusCache) end(f *statusFetch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.fetches, f)
 }
 
 func (s *statusCache) reset() {
@@ -24,6 +55,9 @@ func (s *statusCache) reset() {
 	s.full = nil
 	s.lastID = -1
 	s.nonContinuous = 0
+	for f := range s.fetches {
+		f.pushed = nil
+	}
 }
 
 func (s *statusCache) hasFull() bool {
@@ -32,15 +66,34 @@ func (s *statusCache) hasFull() bool {
 	return s.full != nil
 }
 
-// setFull replaces the cache with a full status result and emits it.
-func (s *statusCache) setFull(raw json.RawMessage, emit func(json.RawMessage)) error {
+// setFull replaces the cache with the full status that f got, and emits it. What
+// was pushed since the request stays on top of it: the result may be older, and
+// if it is newer, the printer pushes that change as well. A result is dropped
+// when that of a later request was applied before it.
+func (s *statusCache) setFull(f *statusFetch, raw json.RawMessage, emit func(json.RawMessage)) error {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.full = m
+	if f.seq < s.appliedBy {
+		return nil
+	}
+	for _, p := range f.pushed {
+		var delta map[string]any
+		if err := json.Unmarshal(p, &delta); err != nil {
+			return err
+		}
+		mergeStatus(m, delta)
+	}
+	if len(f.pushed) > 0 {
+		var err error
+		if raw, err = json.Marshal(m); err != nil {
+			return err
+		}
+	}
+	s.full, s.appliedBy = m, f.seq
 	emit(raw)
 	return nil
 }
@@ -84,6 +137,9 @@ func (s *statusCache) applyDelta(id int64, raw json.RawMessage, emit func(json.R
 		} else {
 			s.nonContinuous = 0
 		}
+	}
+	for f := range s.fetches {
+		f.pushed = append(f.pushed, raw)
 	}
 	if s.full == nil {
 		return nil, false

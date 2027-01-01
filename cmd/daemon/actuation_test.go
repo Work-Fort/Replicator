@@ -241,8 +241,12 @@ func (r *cc2Rig) pause(id, file string) *replicatorv1.JobPause {
 	r.report(cc2State(domain.StatePrinting, domain.SubPausing, file))
 	r.report(cc2State(domain.StatePrinting, domain.SubPaused, file))
 	r.awaitJob(id, "PAUSED")
-	r.within("a pause that can be resumed", func() bool { return r.job(id).GetPause() != nil })
-	return r.job(id).GetPause()
+	var p *replicatorv1.JobPause
+	r.within("a pause that can be resumed", func() bool {
+		p = r.job(id).GetPause()
+		return p != nil
+	})
+	return p
 }
 
 // Unless the configuration turns actuation on, a person with every permission

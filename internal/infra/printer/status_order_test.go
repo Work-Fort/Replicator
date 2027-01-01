@@ -221,7 +221,7 @@ func TestStatusCacheEmitsUnderItsLock(t *testing.T) {
 		}
 		got = append(got, string(raw))
 	}
-	if err := s.setFull(json.RawMessage(`{"a":1}`), emit); err != nil {
+	if err := s.setFull(s.begin(), json.RawMessage(`{"a":1}`), emit); err != nil {
 		t.Fatal(err)
 	}
 	if _, refresh := s.applyDelta(1, json.RawMessage(`{"a":2}`), emit); refresh {
@@ -271,4 +271,76 @@ func TestSubscriberMayCallBack(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the subscriber's call back into the client did not return")
 	}
+}
+
+// TestStalePrintingDoesNotEndThePause: a full status that the printer composed
+// before it paused arrives after the pause was pushed. The pause stays, and with
+// it its cause.
+func TestStalePrintingDoesNotEndThePause(t *testing.T) {
+	const (
+		printing = `{"error_code":0,"machine_status":{"status":2,"sub_status":2075,"progress":7}}`
+		paused   = `{"machine_status":{"status":2,"sub_status":2502}}`
+	)
+	ctx := context.Background()
+	w := &wire{}
+	c, cn := newWireClient(w)
+	d := NewQueueDriver(&Link{client: c}, nil, c.log)
+	d.SetLink(domain.LinkState{Phase: domain.LinkUp, Gen: 1})
+	d.pause = &pauseRequest{asked: time.Now(), accepted: true}
+	respond := func(id int64, result string) {
+		c.onMessage(ctx, cn, c.responseTopic(), []byte(`{"id":`+strconv.FormatInt(id, 10)+`,"method":1002,"result":`+result+`}`))
+	}
+	push := func(result string) {
+		c.onMessage(ctx, cn, c.statusTopic(), []byte(`{"id":0,"method":6000,"result":`+result+`}`))
+	}
+	observe := func(what string, resumable bool) {
+		t.Helper()
+		s := emitted(c)
+		if s == nil {
+			t.Fatalf("%s: no status", what)
+		}
+		if got := d.Observe(s).Resumable(); got != resumable {
+			t.Errorf("%s: resumable = %v, want %v (%s)", what, got, resumable, rawOf(s))
+		}
+	}
+	fetch := func() {
+		t.Helper()
+		if _, err := c.Status(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w.onPublish = func(id int64) { respond(id, printing) }
+	fetch()
+	observe("before the pause", false)
+
+	w.onPublish = func(id int64) {
+		push(paused)
+		observe("the pause", true)
+		respond(id, printing)
+	}
+	fetch()
+	observe("the older full status", true)
+	if st := c.LatestStatus(ctx); st.MachineStatus.SubStatus != domain.SubPaused || st.MachineStatus.Progress != 7 {
+		t.Errorf("cached status = %s, want the pause over the fetched status", rawOf(st))
+	}
+
+	// The answer to an earlier request comes after that to a later one.
+	w.onPublish = func(first int64) {
+		w.onPublish = func(id int64) { respond(id, `{"error_code":0,`+paused[1:]) }
+		fetch()
+		observe("the later full status", true)
+		respond(first, printing)
+	}
+	fetch()
+	if s := emitted(c); s != nil {
+		t.Errorf("an overtaken full status went to the subscriber: %s", rawOf(s))
+	}
+
+	// One that was requested after the pause does end it.
+	w.onPublish = func(id int64) { respond(id, printing) }
+	fetch()
+	observe("the print goes on", false)
+	push(paused)
+	observe("a later pause", false)
 }

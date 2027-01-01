@@ -140,6 +140,57 @@ func Discover(ctx context.Context, opts DiscoverOptions) ([]DiscoveredPrinter, e
 	}
 }
 
+// probeResend is how often Probe repeats its question: UDP can lose it.
+const probeResend = 500 * time.Millisecond
+
+// Probe asks the one printer at ip, an IPv4 address, who it is, until it
+// answers or ctx is done. It sends no credential. An answer from any other
+// address does not count.
+func Probe(ctx context.Context, ip net.IP, port int) (DiscoveredPrinter, error) {
+	if ip = ip.To4(); ip == nil {
+		return DiscoveredPrinter{}, errors.New("replicator: probe: not an IPv4 address")
+	}
+	if port == 0 {
+		port = DiscoveryPort
+	}
+	pc, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", ":0")
+	if err != nil {
+		return DiscoveredPrinter{}, err
+	}
+	defer func() { _ = pc.Close() }()
+	buf := make([]byte, 64<<10)
+	for {
+		if ctx.Err() != nil {
+			return DiscoveredPrinter{}, ctx.Err()
+		}
+		// A failed write is like a lost one: the network may come back.
+		_, _ = pc.WriteTo([]byte(discoveryMessage), &net.UDPAddr{IP: ip, Port: port})
+		until := time.Now().Add(probeResend)
+		if d, ok := ctx.Deadline(); ok && d.Before(until) {
+			until = d
+		}
+		if err := pc.SetReadDeadline(until); err != nil {
+			return DiscoveredPrinter{}, err
+		}
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					break
+				}
+				return DiscoveredPrinter{}, err
+			}
+			if ua, ok := from.(*net.UDPAddr); !ok || !ua.IP.Equal(ip) {
+				continue
+			}
+			if p, ok := parseDiscovery(buf[:n], ip.String()); ok {
+				return p, nil
+			}
+		}
+	}
+}
+
 // parseDiscovery mirrors ElegooFdmCC2DiscoveryStrategy::parseResponse.
 func parseDiscovery(b []byte, host string) (DiscoveredPrinter, bool) {
 	var msg struct {
