@@ -33,7 +33,8 @@ const (
 )
 
 const cadInstructions = "Models a part step by step in a CAD editor that the people of a channel watch. " +
-	"Start a design, wait until cad_status says that it has viewers, and send the steps one after the other. " +
+	"Start a design. If you sign in with a client certificate, leave out the channel: start the live design in the chat yourself, with the preview_ref of the answer " +
+	"and the kind cad_live, and give cad_bind the IDs of it and its channel; end it there yourself, too. Wait until cad_status says that it has viewers, and send the steps one after the other. " +
 	"Every step needs the generation of cad_start or cad_claim and the next step number. Send a step whose answer was lost again with the same number: " +
 	"it is done once. Lengths are in millimetres, angles in degrees. When a person takes over, stop, and claim the design after they have released it."
 
@@ -62,10 +63,14 @@ type mcpTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-func mcpObject(properties map[string]any) map[string]any {
+// mcpObject is the schema of an object with those properties. All are required but the
+// optional ones.
+func mcpObject(properties map[string]any, optional ...string) map[string]any {
 	names := make([]string, 0, len(properties))
 	for name := range properties {
-		names = append(names, name)
+		if !slices.Contains(optional, name) {
+			names = append(names, name)
+		}
 	}
 	slices.Sort(names)
 	return map[string]any{"type": "object", "properties": properties, "required": names, "additionalProperties": false}
@@ -89,9 +94,14 @@ var cadDescriptions = map[string]string{
 var cadTools, cadOps = func() ([]mcpTool, map[string]string) {
 	id := map[string]any{"type": "string", "description": "The ID of the design."}
 	tools := []mcpTool{
-		{"cad_start", "Starts an empty live design in a channel, as your own.", mcpObject(map[string]any{
-			"channel": map[string]any{"type": "string", "description": "The name of the channel."},
+		{"cad_start", "Starts an empty live design, as your own.", mcpObject(map[string]any{
+			"channel": map[string]any{"type": "string", "description": "The name of the channel to show it in. Leave it out if you sign in with a client certificate, and call cad_bind."},
 			"title":   map[string]any{"type": "string", "maxLength": 128},
+		}, "channel")},
+		{"cad_bind", "Connects your design to the live design that you started in the chat with its preview_ref.", mcpObject(map[string]any{
+			"design_id":      id,
+			"live_design_id": map[string]any{"type": "string", "description": "The ID of the live design in the chat."},
+			"channel_id":     map[string]any{"type": "string", "description": "The UUID of its channel, not the name."},
 		})},
 		{"cad_status", "Shows a live design: who may change it, its last step and how many people see it.", mcpObject(map[string]any{"design_id": id})},
 		{"cad_claim", "Makes you the only writer of your design again, for example after a restart, and returns the new generation.", mcpObject(map[string]any{"design_id": id})},
@@ -145,6 +155,7 @@ type (
 		Title        string `json:"title"`
 		ChannelID    string `json:"channel_id"`
 		LiveDesignID string `json:"live_design_id"`
+		PreviewRef   string `json:"preview_ref"`
 		Live         bool   `json:"live"`
 		Writer       string `json:"writer"`
 		Generation   int64  `json:"generation"`
@@ -162,7 +173,7 @@ type (
 func mcpDesign(v *service.CADView) mcpCADDesign {
 	d := v.Design
 	return mcpCADDesign{
-		ID: d.ID, Title: d.Title, ChannelID: d.ChannelID, LiveDesignID: d.LiveDesignID, Live: d.Live,
+		ID: d.ID, Title: d.Title, ChannelID: d.ChannelID, LiveDesignID: d.LiveDesignID, PreviewRef: d.Preview.Ref, Live: d.Live,
 		Writer: string(d.Writer.Type), Generation: d.Writer.Generation, Step: d.Step, Viewers: v.Viewers, Editing: v.Editing,
 	}
 }
@@ -268,7 +279,12 @@ func callCADTool(ctx context.Context, cad CAD, c domain.Credential, name string,
 	}
 	if name == "cad_start" {
 		var channel, title string
-		if err := errors.Join(take("channel", &channel), take("title", &title), rest()); err != nil {
+		if _, ok := args["channel"]; ok {
+			if err := take("channel", &channel); err != nil {
+				return nil, err
+			}
+		}
+		if err := errors.Join(take("title", &title), rest()); err != nil {
 			return nil, err
 		}
 		v, err := cad.Start(ctx, c, channel, title)
@@ -296,6 +312,12 @@ func callCADTool(ctx context.Context, cad CAD, c domain.Credential, name string,
 		}
 		return mcpCADStepResult{out.Number, out.Repeated, out.Result}, nil
 	}
+	var liveDesign, channel string
+	if name == "cad_bind" {
+		if err := errors.Join(take("live_design_id", &liveDesign), take("channel_id", &channel)); err != nil {
+			return nil, err
+		}
+	}
 	if err := rest(); err != nil {
 		return nil, err
 	}
@@ -303,8 +325,11 @@ func callCADTool(ctx context.Context, cad CAD, c domain.Credential, name string,
 		return map[string]bool{"ended": true}, cad.End(ctx, c, id)
 	}
 	get := func() (*service.CADView, error) { return cad.Get(ctx, c.Caller, id) }
-	if name == "cad_claim" {
+	switch name {
+	case "cad_claim":
 		get = func() (*service.CADView, error) { return cad.Claim(ctx, c, id) }
+	case "cad_bind":
+		get = func() (*service.CADView, error) { return cad.Bind(ctx, c, id, liveDesign, channel) }
 	}
 	v, err := get()
 	if err != nil {

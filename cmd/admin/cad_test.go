@@ -3,6 +3,7 @@
 package admin_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -24,6 +25,9 @@ func TestCAD(t *testing.T) {
 		want                  string
 	}{
 		{[]string{"start", "--channel", "cad", "--title", "Part"}, "POST /v1/cad-designs", `{"channel":"cad","title":"Part"}`, `{"id":"cad_1","generation":"1"}`, `"id": "cad_1"`},
+		{[]string{"start", "--title", "Part"}, "POST /v1/cad-designs", `{"title":"Part"}`, `{"id":"cad_1","preview_ref":"pvref_1"}`, `"preview_ref": "pvref_1"`},
+		{[]string{"bind", "cad_1", "--live-design", "ld_1", "--channel-id", "ch"}, "POST /v1/cad-designs/cad_1/bind", `{"live_design_id":"ld_1","channel_id":"ch"}`,
+			`{"id":"cad_1","live_design_id":"ld_1"}`, `"live_design_id": "ld_1"`},
 		{[]string{"status", "cad_1"}, "GET /v1/cad-designs/cad_1", ``, `{"id":"cad_1","viewers":2}`, `"viewers": 2`},
 		{[]string{"claim", "cad_1"}, "POST /v1/cad-designs/cad_1/claim", `{}`, `{"generation":"3"}`, `"generation": "3"`},
 		{[]string{"step", "cad_1", "view", `{"view":"top"}`, "--generation", "1", "--step", "2"}, "POST /v1/cad-designs/cad_1/steps",
@@ -51,9 +55,15 @@ func TestCAD(t *testing.T) {
 	if r := cad("claim", "cad_1"); r.code() != exit.Failure || !strings.Contains(r.stderr, "a person is editing the design (human_editing)") {
 		t.Errorf("a conflict: %v, %q", r.err, r.stderr)
 	}
-	for _, args := range [][]string{{"step", "cad_1", "view", "{"}, {"step", "cad_1", "view", "[1]", "--generation", "1", "--step", "2"}, {"step", "cad_1"}, {"status"}, {"status", ".."}} {
+	for _, args := range [][]string{{"step", "cad_1", "view", "{"}, {"step", "cad_1", "view", "[1]", "--generation", "1", "--step", "2"}, {"step", "cad_1"}, {"bind", "cad_1"}, {"bind", "cad_1", "--live-design", "ld_1"}, {"status"}, {"status", ".."}} {
 		if r := cad(args...); r.err == nil || len(d.requests) != 0 {
 			t.Errorf("%v: %v, asked %q", args, r.err, d.requests)
+		}
+	}
+	d.requests = nil
+	for _, args := range [][]string{{"--client-cert", "c.pem"}, {"--client-cert", "none.pem", "--client-key", "none.pem"}, {"--ca-cert", "none.pem"}} {
+		if r := run(t, admin.NewCADCmd(), append([]string{"status", "cad_1", "--url", "https://127.0.0.1:1"}, args...)...); r.code() != exit.Usage && !strings.Contains(fmt.Sprint(r.err), "certificate") {
+			t.Errorf("%v: %v", args, r.err)
 		}
 	}
 	for _, c := range admin.NewCADCmd().Commands() {

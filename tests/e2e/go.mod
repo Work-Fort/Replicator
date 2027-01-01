@@ -3,7 +3,7 @@ module github.com/Work-Fort/Replicator/tests/e2e
 go 1.27.3
 
 require (
-	github.com/Work-Fort/Proto v0.199.0
+	github.com/Work-Fort/Proto v0.203.0
 	github.com/Work-Fort/Replicator v0.0.0
 	github.com/jackc/pgx/v5 v5.12.0
 	google.golang.org/protobuf v1.36.12

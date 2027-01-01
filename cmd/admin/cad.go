@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
 	"github.com/spf13/cobra"
@@ -16,7 +17,9 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Replicator/internal/cli/exit"
+	"github.com/Work-Fort/Replicator/internal/config"
 	"github.com/Work-Fort/Replicator/internal/infra/httpapi"
+	"github.com/Work-Fort/Replicator/internal/infra/mtls"
 )
 
 const designArg = "the design's ID"
@@ -31,8 +34,12 @@ func NewCADCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cad",
 		Short: "Model a part step by step in a live design that a channel watches",
-		Long: "The live CAD designs of the daemon. Only an agent with its own signed token can start and change one. The same is\n" +
-			"there for agents as an MCP server at " + httpapi.CADMCPPath + ".",
+		Long: "The live CAD designs of the daemon. Only an agent can start and change one, with its own signed token or its own\n" +
+			"client certificate. The same is there for agents as an MCP server at " + httpapi.CADMCPPath + ".\n\n" +
+			"With a token, `start --channel` shows the design in the channel, and `end` ends it there.\n\n" +
+			"With a certificate, --url is the daemon's listener for agents, and the agent does in Chat itself what is done there:\n" +
+			"`start` without a channel, start a live design in Chat with the preview_ref of the answer and the kind cad_live,\n" +
+			"and `bind` the design to it. Then send the steps. At the end, end both.",
 		Args: exit.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -40,10 +47,18 @@ func NewCADCmd() *cobra.Command {
 	startCmd := cadCmd("start", "Start an empty live design in a channel", exit.NoArgs, func(ctx context.Context, c *httpapi.Client, _ []string) (any, error) {
 		return c.StartCAD(ctx, start)
 	})
-	startCmd.Flags().StringVar(&start.Channel, "channel", "", "name of the channel")
+	startCmd.Flags().StringVar(&start.Channel, "channel", "", "name of the channel; leave it out with a client certificate, and bind the design")
 	startCmd.Flags().StringVar(&start.Title, "title", "", "title of the design")
-	_ = startCmd.MarkFlagRequired("channel")
 	_ = startCmd.MarkFlagRequired("title")
+
+	bind := &replicatorv1.BindCADDesignRequest{}
+	bindCmd := cadCmd("bind <design_id>", "Connect your design to the live design that you started in Chat", oneArg(designArg), func(ctx context.Context, c *httpapi.Client, args []string) (any, error) {
+		return c.BindCAD(ctx, args[0], bind)
+	})
+	bindCmd.Flags().StringVar(&bind.LiveDesignId, "live-design", "", "ID of the live design in Chat")
+	bindCmd.Flags().StringVar(&bind.ChannelId, "channel-id", "", "UUID of its channel, not the name")
+	_ = bindCmd.MarkFlagRequired("live-design")
+	_ = bindCmd.MarkFlagRequired("channel-id")
 
 	step := &replicatorv1.CADStepRequest{}
 	stepCmd := cadCmd("step <design_id> <operation> [<arguments>]", "Do one step, with its arguments as a JSON object", func(_ *cobra.Command, args []string) error {
@@ -64,7 +79,7 @@ func NewCADCmd() *cobra.Command {
 	_ = stepCmd.MarkFlagRequired("generation")
 	_ = stepCmd.MarkFlagRequired("step")
 
-	cmd.AddCommand(startCmd, stepCmd,
+	cmd.AddCommand(startCmd, bindCmd, stepCmd,
 		cadCmd("status <design_id>", "Show a live design", oneArg(designArg), func(ctx context.Context, c *httpapi.Client, args []string) (any, error) {
 			return c.GetCAD(ctx, args[0])
 		}),
@@ -92,7 +107,10 @@ func cadCmd(use, short string, args cobra.PositionalArgs, run func(context.Conte
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := interruptible(cmd)
 			defer stop()
-			c := daemon(cmd)
+			c, err := cadDaemon(cmd)
+			if err != nil {
+				return err
+			}
 			out, err := run(ctx, c, args)
 			if err != nil {
 				var ae *httpapi.APIError
@@ -113,5 +131,26 @@ func cadCmd(use, short string, args cobra.PositionalArgs, run func(context.Conte
 		},
 	}
 	urlFlag(cmd)
+	cmd.Flags().String("ca-cert", "", "PEM file of an authority to trust beside the system's, for an https daemon")
+	cmd.Flags().String("client-cert", "", "PEM file of your client certificate, for the daemon's listener for agents")
+	cmd.Flags().String("client-key", "", "PEM file of its key")
 	return cmd
+}
+
+// cadDaemon is daemon with the caller's client certificate, which an https daemon that
+// asks for one is shown.
+func cadDaemon(cmd *cobra.Command) (*httpapi.Client, error) {
+	if !strings.HasPrefix(config.ClientURL(cmd.Flags()), "https://") {
+		return daemon(cmd), nil
+	}
+	flag := func(name string) string { v, _ := cmd.Flags().GetString(name); return v }
+	ca, cert, key, err := config.CADClientFiles(flag("ca-cert"), flag("client-cert"), flag("client-key"))
+	if err != nil {
+		return nil, exit.Usagef("%v", err)
+	}
+	t, err := mtls.Client(ca, cert, key)
+	if err != nil {
+		return nil, exit.Usagef("%v", err)
+	}
+	return httpapi.NewClient(config.ClientURL(cmd.Flags())).WithTLS(t).WithToken(config.ClientToken().Reveal()), nil
 }

@@ -239,7 +239,7 @@ func TestCADBundleFailsClosed(t *testing.T) {
 	for what, file := range map[string]string{"missing": filepath.Join(t.TempDir(), "none.zip"), "corrupt": corrupt} {
 		downloads := filepath.Join(t.TempDir(), "downloads")
 		cad, err := openCAD(t.Context(), config.CADSettings{PylonURL: "http://127.0.0.1:1", SharkfinURL: "http://127.0.0.1:1", PreviewBind: "127.0.0.1", Bundle: file},
-			downloads, 0, nil, slog.New(slog.DiscardHandler))
+			downloads, 0, 0, nil, slog.New(slog.DiscardHandler))
 		if err == nil || cad != nil {
 			t.Errorf("%s: the live designs start", what)
 		}

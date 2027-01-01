@@ -22,10 +22,12 @@ import (
 // maxAnswer bounds an answer.
 const maxAnswer = 1 << 20
 
-// LiveDesignConfig is what LiveDesigns works with. All is required.
+// LiveDesignConfig is what LiveDesigns works with. All but ServiceURL is required.
 type LiveDesignConfig struct {
-	// URL is the server's base URL.
-	URL string
+	// URL is the base URL of the server, where it takes the tokens of the callers.
+	// ServiceURL is that of its listener for client certificates, where Replicator asks its
+	// own questions. Empty: URL, for a server with one listener for both.
+	URL, ServiceURL string
 	// Service presents Replicator's client certificate, and is used for its own
 	// questions only, which need the capability sharkfin:live_designs:check_access.
 	Service *http.Client
@@ -42,7 +44,10 @@ var _ domain.LiveDesigns = (*LiveDesigns)(nil)
 
 // NewLiveDesigns returns the live designs of a server.
 func NewLiveDesigns(cfg LiveDesignConfig) *LiveDesigns {
-	cfg.URL = strings.TrimRight(cfg.URL, "/")
+	if cfg.ServiceURL == "" {
+		cfg.ServiceURL = cfg.URL
+	}
+	cfg.URL, cfg.ServiceURL = strings.TrimRight(cfg.URL, "/"), strings.TrimRight(cfg.ServiceURL, "/")
 	return &LiveDesigns{cfg}
 }
 
@@ -100,28 +105,47 @@ func (l *LiveDesigns) CheckMayWrite(ctx context.Context, c domain.Credential, d 
 // owner. Only its own word for it ends a design, so a status such as 404, which a server
 // without this route gives, is an error.
 func (l *LiveDesigns) Stands(ctx context.Context, d domain.LiveDesign) (bool, error) {
-	in := &sharkfinv1.CheckLiveDesignOwnerSessionRequest{SessionId: d.ID, ChannelId: d.ChannelID, PreviewRef: d.PreviewRef}
-	status, b, err := l.send(ctx, l.cfg.Service, "", http.MethodPost, "/api/v1/live-designs/owner-check", in)
+	stands, _, err := l.checkOwner(ctx, d, "")
+	return stands, err
+}
+
+// CheckOwnerMayWrite implements domain.LiveDesigns.
+func (l *LiveDesigns) CheckOwnerMayWrite(ctx context.Context, d domain.LiveDesign, ownerAuthID string) error {
+	if d.ID == "" || d.ChannelID == "" || d.PreviewRef == "" || ownerAuthID == "" {
+		return domain.ErrAccessDenied // Sharkfin would not compare what is left out
+	}
+	stands, writes, err := l.checkOwner(ctx, d, ownerAuthID)
+	if err == nil && (!stands || !writes) {
+		return domain.ErrAccessDenied
+	}
+	return err
+}
+
+// checkOwner asks whether the session stands, and whether its owner may write in the
+// channel. With an auth ID, it does not stand if its owner is somebody else.
+func (l *LiveDesigns) checkOwner(ctx context.Context, d domain.LiveDesign, ownerAuthID string) (stands, writes bool, err error) {
+	in := &sharkfinv1.CheckLiveDesignOwnerSessionRequest{SessionId: d.ID, ChannelId: d.ChannelID, PreviewRef: d.PreviewRef, ExpectedOwnerAuthId: ownerAuthID}
+	status, b, err := l.ask(ctx, "/api/v1/live-designs/owner-check", in)
 	if err != nil {
-		return false, fmt.Errorf("check the session of the live design: %w", err)
+		return false, false, fmt.Errorf("check the session of the live design: %w", err)
 	}
 	var out sharkfinv1.CheckLiveDesignOwnerSessionResponse
 	if status != http.StatusOK || wire.Unmarshal(b, &out) != nil {
-		return false, fmt.Errorf("check the session of the live design: HTTP %d (Replicator needs the capability sharkfin:live_designs:check_access): %w", status, domain.ErrCADPeer)
+		return false, false, fmt.Errorf("check the session of the live design: HTTP %d (Replicator needs the capability sharkfin:live_designs:check_access): %w", status, domain.ErrCADPeer)
 	}
 	switch {
 	case out.GetOutcome() == "inactive":
-		return false, nil
+		return false, false, nil
 	case out.GetOutcome() == "live" && out.GetStatus() == "live" && out.GetSessionId() == d.ID:
-		return true, nil
+		return true, out.GetCanWrite(), nil
 	}
-	return false, fmt.Errorf("check the session of the live design: Chat cannot tell now: %w", domain.ErrCADPeer)
+	return false, false, fmt.Errorf("check the session of the live design: Chat cannot tell now: %w", domain.ErrCADPeer)
 }
 
 // MaySee implements domain.LiveDesigns.
 func (l *LiveDesigns) MaySee(ctx context.Context, previewRef, issuer, subject string) (bool, error) {
 	in := &sharkfinv1.CheckLiveDesignAccessRequest{PreviewRef: previewRef, Issuer: issuer, Subject: subject}
-	status, b, err := l.send(ctx, l.cfg.Service, "", http.MethodPost, "/api/v1/live-designs/access-check", in)
+	status, b, err := l.ask(ctx, "/api/v1/live-designs/access-check", in)
 	if err != nil {
 		return false, fmt.Errorf("check the access to the live design: %w", err)
 	}
@@ -132,12 +156,17 @@ func (l *LiveDesigns) MaySee(ctx context.Context, previewRef, issuer, subject st
 	return out.GetAllowed(), nil
 }
 
+// ask sends a question of Replicator's own.
+func (l *LiveDesigns) ask(ctx context.Context, path string, in proto.Message) (int, []byte, error) {
+	return l.send(ctx, l.cfg.Service, "", http.MethodPost, l.cfg.ServiceURL+path, in)
+}
+
 // as sends a request about the live designs with the caller's token.
 func (l *LiveDesigns) as(ctx context.Context, c domain.Credential, method, path string, in, out proto.Message) error {
 	if c.Token == "" {
 		return domain.ErrAccessDenied
 	}
-	status, b, err := l.send(ctx, l.cfg.Delegated, c.Token, method, "/api/v1/live-designs"+path, in)
+	status, b, err := l.send(ctx, l.cfg.Delegated, c.Token, method, l.cfg.URL+"/api/v1/live-designs"+path, in)
 	switch {
 	case err != nil:
 		return err
@@ -160,7 +189,7 @@ func (l *LiveDesigns) as(ctx context.Context, c domain.Credential, method, path 
 
 // send returns the status and the body. No error holds an address, a token or what
 // the server wrote.
-func (l *LiveDesigns) send(ctx context.Context, client *http.Client, token, method, path string, in proto.Message) (int, []byte, error) {
+func (l *LiveDesigns) send(ctx context.Context, client *http.Client, token, method, address string, in proto.Message) (int, []byte, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := wire.Marshal(in)
@@ -169,7 +198,7 @@ func (l *LiveDesigns) send(ctx context.Context, client *http.Client, token, meth
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, l.cfg.URL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, address, body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("the configured URL is not valid: %w", domain.ErrCADPeer)
 	}

@@ -26,6 +26,8 @@ type cadFakes struct {
 	ended            map[string]bool // in Chat, by preview ref
 	unsure           error           // why Chat cannot tell whether a design stands
 	asked            int             // how often it was asked that
+	ownerChecks      []string        // whom it was asked about
+	delegated        int             // how often a caller's own token was used
 	published        map[string]domain.CADAddress
 	failStart        error
 	failUnpublish    error
@@ -99,6 +101,7 @@ func (f *cadFakes) ChangeCADDesign(ctx context.Context, id string, change func(*
 
 func (f *cadFakes) StartLiveDesign(_ context.Context, c domain.Credential, _, _, ref string) (domain.LiveDesign, error) {
 	defer f.lock()()
+	f.delegated++
 	if f.failStart != nil {
 		return domain.LiveDesign{}, f.failStart
 	}
@@ -114,6 +117,7 @@ func (f *cadFakes) PublishStep(ctx context.Context, c domain.Credential, d domai
 
 func (f *cadFakes) CheckMayWrite(_ context.Context, c domain.Credential, d domain.LiveDesign) error {
 	defer f.lock()()
+	f.delegated++
 	if f.ended[d.PreviewRef] {
 		return domain.ErrCADEnded
 	}
@@ -123,8 +127,21 @@ func (f *cadFakes) CheckMayWrite(_ context.Context, c domain.Credential, d domai
 	return nil
 }
 
+func (f *cadFakes) CheckOwnerMayWrite(_ context.Context, d domain.LiveDesign, owner string) error {
+	defer f.lock()()
+	f.ownerChecks = append(f.ownerChecks, owner)
+	if f.unsure != nil {
+		return f.unsure
+	}
+	if f.ended[d.PreviewRef] || d.ID != "ld_"+d.PreviewRef || d.ChannelID != "channel" || !f.writers[owner] {
+		return domain.ErrAccessDenied
+	}
+	return nil
+}
+
 func (f *cadFakes) EndLiveDesign(_ context.Context, _ domain.Credential, d domain.LiveDesign) error {
 	defer f.lock()()
+	f.delegated++
 	f.ended[d.PreviewRef] = true
 	return nil
 }
@@ -568,4 +585,141 @@ func testCADRunFollowsChat(t *testing.T, end func(*cadFakes, *domain.CADDesign))
 	f.designs[id] = d
 	unlock()
 	wait(fmt.Sprintf("%s goes on", id), func() bool { return len(f.open) == 0 && !f.designs[id].Live && len(f.published) == 0 })
+}
+
+// modeler is an agent that is known by its certificate: nothing can be done in its name.
+var modeler = domain.Credential{Caller: domain.MTLSAgent("modeler")}
+
+// TestCADBind: an agent without a token starts its live design in Chat itself, and
+// Replicator only asks Chat about it.
+func TestCADBind(t *testing.T) {
+	f := newCADFakes()
+	f.readers["mtls:modeler"], f.writers["mtls:modeler"], f.writers["mtls:other"] = true, true, true
+	s := service.NewCADService(service.CADConfig{Store: f, Chat: f, Previews: f, Pages: f})
+	ctx := t.Context()
+	_, err := s.Start(ctx, modeler, "cad", "Part")
+	cadWant(t, "a start with a channel", err, domain.ErrInvalidInput)
+	v, err := s.Start(ctx, modeler, "", "Part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ref := v.Design.ID, v.Design.Preview.Ref
+	if ref == "" || !v.Design.Unbound() || v.Design.ChannelID != "" {
+		t.Errorf("started: %+v", v.Design)
+	}
+	_, err = s.Claim(ctx, modeler, id)
+	cadWant(t, "a claim before the bind", err, domain.ErrInvalidInput)
+	_, err = s.Step(ctx, modeler, id, cadStep(1, 1))
+	cadWant(t, "a step before the bind", err, domain.ErrInvalidInput)
+	_, err = s.Get(ctx, kim.Caller, id)
+	cadWant(t, "a person before the bind", err, domain.ErrCADNotFound)
+
+	for what, c := range map[string]domain.Credential{
+		"another agent with a certificate": {Caller: domain.MTLSAgent("other")}, "an agent with a token": agent, "a person": kim,
+		"an agent of that name of an issuer": {Caller: domain.Caller{Issuer: issuer, Subject: "mtls:modeler", Type: domain.ActorAgent}, Token: "a"},
+	} {
+		_, err = s.Bind(ctx, c, id, "ld_"+ref, "channel")
+		cadWant(t, "a bind by "+what, err, domain.ErrCADNotFound)
+	}
+	_, err = s.Bind(ctx, modeler, id, "", "channel")
+	cadWant(t, "a bind to nothing", err, domain.ErrInvalidInput)
+	_, err = s.Bind(ctx, modeler, id, "ld_other", "channel")
+	cadWant(t, "a bind to what Chat does not confirm", err, domain.ErrAccessDenied)
+	f.unsure = domain.ErrCADPeer
+	_, err = s.Bind(ctx, modeler, id, "ld_"+ref, "channel")
+	cadWant(t, "a bind while Chat cannot tell", err, domain.ErrCADPeer)
+	f.unsure = nil
+	if d := f.designs[id]; !d.Unbound() {
+		t.Fatalf("after what was refused: %+v", d)
+	}
+	for range 2 { // the answer of the first may be lost
+		if v, err = s.Bind(ctx, modeler, id, "ld_"+ref, "channel"); err != nil || v.Design.LiveDesignID != "ld_"+ref || v.Design.ChannelID != "channel" {
+			t.Fatalf("bind: %+v, %v", v, err)
+		}
+	}
+	_, err = s.Bind(ctx, modeler, id, "ld_other", "channel")
+	cadWant(t, "another bind", err, domain.ErrCADBound)
+
+	// Each claim and each new step asks Chat anew, and a step that is repeated does not.
+	f.ownerChecks = nil
+	if _, err = s.Claim(ctx, modeler, id); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err = s.Step(ctx, modeler, id, cadStep(2, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(f.ownerChecks, []string{"mtls:modeler", "mtls:modeler"}) {
+		t.Errorf("Chat was asked about %q", f.ownerChecks)
+	}
+	f.writers["mtls:modeler"] = false
+	_, err = s.Claim(ctx, modeler, id)
+	cadWant(t, "a claim without write access", err, domain.ErrAccessDenied)
+	_, err = s.Step(ctx, modeler, id, cadStep(2, 2))
+	cadWant(t, "a step without write access", err, domain.ErrAccessDenied)
+	if d := f.designs[id]; !d.Live || d.Writer.Generation != 2 || d.Step != 1 {
+		t.Errorf("after what was refused: %+v", d)
+	}
+	_, err = s.Takeover(ctx, modeler, id)
+	cadWant(t, "a takeover by the agent", err, domain.ErrAccessDenied)
+	if err = s.End(ctx, modeler, id); err != nil || len(f.open)+len(f.published) != 0 {
+		t.Errorf("end: %v; open %v, published %v", err, f.open, f.published)
+	}
+	if f.delegated != 0 || f.ended[ref] {
+		t.Errorf("something was done in Chat for the agent: %d, %v", f.delegated, f.ended)
+	}
+	_, err = s.Bind(ctx, modeler, id, "ld_"+ref, "channel")
+	cadWant(t, "a bind after the end", err, domain.ErrCADEnded)
+}
+
+// TestCADUnboundDesignsGoInTime: what is never bound is removed, also after a restart,
+// and nothing else is.
+func TestCADUnboundDesignsGoInTime(t *testing.T) {
+	f := newCADFakes()
+	f.readers["mtls:modeler"], f.writers["mtls:modeler"] = true, true
+	cfg := service.CADConfig{Store: f, Chat: f, Previews: f, Pages: f, SweepEvery: time.Millisecond}
+	s := service.NewCADService(cfg)
+	start := func(age time.Duration) string {
+		t.Helper()
+		v, err := s.Start(t.Context(), modeler, "", "Part")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := f.designs[v.Design.ID]
+		d.CreatedAt = time.Now().Add(-age)
+		f.designs[d.ID] = d
+		return d.ID
+	}
+	old, fresh, bound := start(time.Hour), start(0), start(time.Hour)
+	if _, err := s.Bind(t.Context(), modeler, bound, "ld_pvref_"+bound, "channel"); err != nil {
+		t.Fatal(err)
+	}
+	f.open = map[string]domain.CADState{}
+	s = service.NewCADService(cfg)
+	if err := s.Restore(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(time.Millisecond) {
+		unlock := f.lock()
+		_, left := f.published[old]
+		ready := !left && !f.designs[old].Live && f.asked > 5
+		unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the design that was not bound in time is still there")
+		}
+	}
+	defer f.lock()()
+	for what, id := range map[string]string{"a new one": fresh, "an old one that is bound": bound} {
+		if _, open := f.open[id]; !open || !f.designs[id].Live || f.published[id].Port == 0 {
+			t.Errorf("%s is gone: %+v", what, f.designs[id])
+		}
+	}
 }
