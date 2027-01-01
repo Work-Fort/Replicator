@@ -121,7 +121,23 @@ type JobState struct {
 	// none. PauseConsumed: it was resumed, or an emergency stop ended it.
 	PauseGen, PauseConn uint64
 	PauseConsumed       bool
-	UpdatedAt           time.Time
+	// Person is whom the print counts for, nobody where no person asked for it or
+	// confirmed it.
+	Person Person
+	// StartedAt and EndedAt are when the printer began and ended the print. Zero:
+	// it did not, or that is not known.
+	StartedAt, EndedAt time.Time
+	// LastLayer is the last one that the printer reported, 0 where it is not known.
+	LastLayer int
+	UpdatedAt time.Time
+}
+
+// Duration is how long the print took, and whether that is known.
+func (s JobState) Duration() (time.Duration, bool) {
+	if s.StartedAt.IsZero() || s.EndedAt.IsZero() {
+		return 0, false
+	}
+	return max(s.EndedAt.Sub(s.StartedAt), 0), true
 }
 
 // PrintJob is one print of one file on one printer.

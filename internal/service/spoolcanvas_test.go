@@ -83,13 +83,13 @@ func TestSpoolTrackingStartedMidPrint(t *testing.T) {
 		t.Fatalf("report: %d spools, active %d; want 4 and 3: %+v", len(r.Spools), r.ActiveSpool, r.Spools)
 	}
 	for i, want := range []SpoolTally{
-		{Spool: 1, TrayID: 0, State: "ready", Material: "PLA", Color: "#FF0000", Name: "PLA Basic", Brand: "ACME", CapacityG: 1000, RemainingG: 1000},
+		{Spool: 1, TrayID: 0, State: "ready", Present: true, Material: "PLA", Color: "#FF0000", Name: "PLA Basic", Brand: "ACME", CapacityG: 1000, RemainingG: 1000},
 		{Spool: 2, TrayID: 1, State: "empty", CapacityG: 1000, RemainingG: 1000},
 		// A print of one filament first seen part-way is counted from 0:
 		// 59 % of 200 g, on the spool the Canvas says is active.
-		{Spool: 3, TrayID: 2, State: "loaded", Active: true, Material: "PETG", Color: "#000000", Name: "PETG Basic", Brand: "ACME",
+		{Spool: 3, TrayID: 2, State: "loaded", Present: true, Active: true, Material: "PETG", Color: "#000000", Name: "PETG Basic", Brand: "ACME",
 			CapacityG: 1000, UsedG: 118, RemainingG: 882, EstimatedG: 118},
-		{Spool: 4, TrayID: 3, State: "ready", Material: "PLA", Color: "#FF0000", Name: "PLA Basic", Brand: "ACME", CapacityG: 1000, RemainingG: 1000},
+		{Spool: 4, TrayID: 3, State: "ready", Present: true, Material: "PLA", Color: "#FF0000", Name: "PLA Basic", Brand: "ACME", CapacityG: 1000, RemainingG: 1000},
 	} {
 		if r.Spools[i] != want {
 			t.Errorf("Spool %d:\n got %+v\nwant %+v", i+1, r.Spools[i], want)

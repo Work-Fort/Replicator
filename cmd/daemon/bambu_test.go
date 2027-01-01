@@ -292,6 +292,7 @@ func TestBambuWatchAndControl(t *testing.T) {
 				r.awaitJob(id, "PRINTING")
 				r.within("the print", func() bool { return r.status().GetState() == replicatorv1.PrinterState_PRINTER_STATE_PRINTING })
 				r.wantPrint()
+				r.counted()
 				r.want(r.stop(), 204)
 				var names []string
 				for _, c := range fp.Commands() {
@@ -302,6 +303,20 @@ func TestBambuWatchAndControl(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// counted checks that the print that runs is in the statistics, and that nothing is
+// made up of what the daemon cannot know of such a printer.
+func (r *bambuRig) counted() {
+	r.t.Helper()
+	out := &replicatorv1.PrinterStatsResponse{}
+	r.want(r.do(http.MethodGet, "/v1/printers/"+r.id+"/stats", nil, out), 200)
+	if out.PrintsTotal == nil || out.GetPrintsTotal() != 1 || out.PrintTimeTotalS == nil || out.GetPrintsCountedSince() == nil || len(out.GetTopUsers().GetEntries()) != 1 {
+		r.t.Errorf("the statistics are %v", out)
+	}
+	if out.FilamentTotalG != nil || out.GetFilamentEfficiency() != nil || len(out.GetSpools()) != 0 || len(out.GetMaintenance()) != 0 {
+		r.t.Errorf("made up: %v", out)
 	}
 }
 

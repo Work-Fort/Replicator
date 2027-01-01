@@ -143,7 +143,25 @@ func (v *Verifier) VerifyToken(ctx context.Context, token string) (domain.Caller
 	}
 	c := domain.Caller{Issuer: v.cfg.Issuer, Subject: sub, Type: actorType(claims, sub)}
 	c.DirectHumanSession = c.Type == domain.ActorHuman
+	if c.DirectHumanSession {
+		c.Name = personName(claims, sub)
+	}
 	return c, nil
+}
+
+// personName is what others may see of the person with verified claims, "" if
+// there is nothing. An email address is never a name.
+func personName(claims jwt.MapClaims, sub string) string {
+	for _, claim := range []string{"name", "preferred_username"} {
+		v, _ := claims[claim].(string)
+		if email, _ := claims["email"].(string); email != "" && strings.EqualFold(strings.TrimSpace(v), email) {
+			continue
+		}
+		if name := domain.SafeDisplayName(v, sub); name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 // actorType is the kind of the caller with verified claims. It is a person

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,8 @@ const futureSlack = 2 * time.Minute
 type LifetimeConfig struct {
 	// Store keeps the baselines, the finished jobs and the milestones.
 	Store domain.LifetimeStore
+	// Coverage, if set, keeps since when every print is known.
+	Coverage domain.StatsStore
 	// PrinterID is the printer whose records these are. Required.
 	PrinterID string
 	// History reads the printer's history (method 1036).
@@ -202,6 +205,8 @@ type liveJob struct {
 	// key is the status's job (UUID, or the file without one); taskID the
 	// UUID, which is the history's task_id.
 	key, taskID string
+	// file is what it prints.
+	file string
 	// begin is the history entry's begin_time (unix seconds), 0 while not
 	// known; statusS the status's print_duration, last reported.
 	begin, statusS int64
@@ -250,7 +255,7 @@ func (s *LifetimeService) observe(st *domain.Status) {
 	}
 	if active {
 		if s.run == nil {
-			s.run = &liveJob{key: job, taskID: st.PrintStatus.UUID}
+			s.run = &liveJob{key: job, taskID: st.PrintStatus.UUID, file: st.PrintStatus.Filename}
 			if s.run.taskID != "" {
 				// The history has the print's entry from its start: read it
 				// for the start time.
@@ -344,6 +349,7 @@ func (s *LifetimeService) record(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	cur, added := s.currentJob(), 0
+	firstNew := int64(0)
 	for _, t := range h.Tasks {
 		if cur != "" && t.TaskID == cur {
 			s.setBegin(cur, t.BeginTime)
@@ -359,8 +365,17 @@ func (s *LifetimeService) record(ctx context.Context) (int, error) {
 		}
 		if isNew {
 			added++
+			if firstNew == 0 || j.BeginTime < firstNew {
+				firstNew = j.BeginTime
+			}
 			s.log.Info("lifetime: job recorded", "task_id", j.TaskID, "file", j.Name, "duration_s", j.DurationS, "status", j.Status)
 		}
+	}
+	if added < fullHistory {
+		firstNew = 0
+	}
+	if err := s.cover(ctx, h, firstNew); err != nil {
+		return added, err
 	}
 	// The ended prints are in the store now, or dropped once their entry is
 	// overdue (or they have no task ID to find it by).
@@ -374,6 +389,103 @@ func (s *LifetimeService) record(ctx context.Context) (int, error) {
 	})
 	s.mu.Unlock()
 	return added, nil
+}
+
+const (
+	// historyLimit is how many jobs the printer's history holds.
+	historyLimit = 50
+	// fullHistory is how many new ones may mean that there were more: some of those
+	// in the history can be the print in progress, or have no end.
+	fullHistory = historyLimit * 4 / 5
+)
+
+// cover keeps since when every print is known. The history has the last ones
+// only, so more prints than that which the daemon did not see leave a gap, and it
+// is known again only since the end of it. The caller has recorded h. after is when
+// the first print after such a gap began, 0 without one.
+func (s *LifetimeService) cover(ctx context.Context, h *domain.History, after int64) error {
+	if s.cfg.Coverage == nil {
+		return nil
+	}
+	c, err := s.cfg.Coverage.StatsCoverage(ctx, s.cfg.PrinterID)
+	if err != nil {
+		return err
+	}
+	if !c.PrintsSince.IsZero() {
+		if after <= c.PrintsSince.Unix() {
+			return nil
+		}
+		return s.cfg.Coverage.SetPrintsSince(ctx, s.cfg.PrinterID, time.Unix(after, 0).UTC())
+	}
+	jobs, err := s.cfg.Store.LifetimeJobsEndedAfter(ctx, s.cfg.PrinterID, 0)
+	if err != nil {
+		return err
+	}
+	since := knownSince(jobs)
+	if since.IsZero() { // not a single print has ended
+		since = s.cfg.Now()
+		for _, t := range h.Tasks {
+			if t.BeginTime > 0 && time.Unix(t.BeginTime, 0).Before(since) {
+				since = time.Unix(t.BeginTime, 0)
+			}
+		}
+	}
+	return s.cfg.Coverage.SetPrintsSince(ctx, s.cfg.PrinterID, since.UTC())
+}
+
+// knownSince is when the first print began after which none is missing in jobs,
+// zero without jobs. They may be of before this was kept. A history that was full of
+// new jobs when it was read may have lost some before them.
+func knownSince(jobs []*domain.LifetimeJob) time.Time {
+	if len(jobs) == 0 {
+		return time.Time{}
+	}
+	jobs = slices.Clone(jobs)
+	slices.SortStableFunc(jobs, func(a, b *domain.LifetimeJob) int { return a.RecordedAt.Compare(b.RecordedAt) })
+	from := 0
+	for i := 0; i < len(jobs); {
+		n := i + 1 // those of one reading are recorded one right after the other
+		for n < len(jobs) && jobs[n].RecordedAt.Sub(jobs[n-1].RecordedAt) < 2*time.Second {
+			n++
+		}
+		if n-i >= fullHistory {
+			from = i
+		}
+		i = n
+	}
+	first := slices.MinFunc(jobs[from:], func(a, b *domain.LifetimeJob) int { return cmp.Compare(a.BeginTime, b.BeginTime) })
+	return time.Unix(first.BeginTime, 0)
+}
+
+// LiveRun is a print that runs, or has ended and is not recorded yet.
+type LiveRun struct {
+	// TaskID is the history's, and Name the file. Empty: not known.
+	TaskID, Name string
+	Begin, End   time.Time
+	Running      bool
+}
+
+// Live returns the prints that the live figure counts beside the recorded ones.
+func (s *LifetimeService) Live() []LiveRun {
+	now := s.cfg.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]LiveRun, 0, len(s.ended)+1)
+	add := func(j liveJob) {
+		r := LiveRun{TaskID: j.taskID, Name: j.file, End: j.endedAt, Running: j.endedAt.IsZero()}
+		if r.Running {
+			r.End = now
+		}
+		r.Begin = r.End.Add(-time.Duration(j.elapsed(now)) * time.Second)
+		out = append(out, r)
+	}
+	for _, j := range s.ended {
+		add(j)
+	}
+	if s.run != nil {
+		add(*s.run)
+	}
+	return out
 }
 
 // setBegin records the start time of the print in progress, from its

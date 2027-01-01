@@ -95,7 +95,10 @@ type PrintTally struct {
 	TrayID   int
 	// Ended: the print was seen to end; the next print is a new job even
 	// under the same name.
-	Ended     bool
+	Ended bool
+	// AddedG is what was accounted since the tally was last stored, whichever slot
+	// it came from. It goes to the printer's filament total.
+	AddedG    float64
 	UpdatedAt time.Time
 }
 

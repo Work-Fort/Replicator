@@ -27,7 +27,7 @@ type FileReader interface {
 }
 
 // Config is what the REST API serves. Every port but Printers, Artifacts, Versions,
-// Spools, JamFallback, Timelapses, Lifetime and Maintenance is required.
+// Stats, Spools, JamFallback, Timelapses, Lifetime and Maintenance is required.
 type Config struct {
 	// Version is the daemon's build version.
 	Version string
@@ -46,6 +46,9 @@ type Config struct {
 	// Credentials changes the printers' access codes. Without it there is no
 	// /v1/printers/{printer_id}/credentials.
 	Credentials Credentials
+	// Stats is the statistics and the maintenance of each printer. Without it there
+	// is no /v1/printers/{printer_id}/stats and .../maintenance/{task_id}/done.
+	Stats PrinterStats
 	// PrinterID is the daemon's own printer, whose records Spools,
 	// JamFallback, Lifetime and Maintenance are.
 	PrinterID string
@@ -113,6 +116,9 @@ func Register(mux *http.ServeMux, cfg Config) {
 	}
 	if cfg.Credentials != nil {
 		registerCredentialRoutes(mux, cfg.Credentials)
+	}
+	if cfg.Stats != nil {
+		registerStatsRoutes(mux, cfg.Stats)
 	}
 	registerStatusRoutes(api, cfg.Feed, cfg.Status)
 	registerFileRoutes(api, cfg.Files)

@@ -97,6 +97,7 @@ func testQueue(t *testing.T, b Backend) {
 		j := tx.Job("pjob_1")
 		j.SetStatus(domain.JobDispatching)
 		j.AttemptID, j.PrinterJobUUID, j.ReconciledNoID, j.PauseGen, j.PauseConn, j.PauseConsumed = "attempt_1", "uuid-1", true, 3, 5, true
+		j.Person, j.StartedAt, j.LastLayer = domain.Person{Issuer: "https://id.example.com", Subject: "usr_kim", Name: "Kim"}, at, 4
 		*one = *j
 		tx.Challenge.State = domain.ChallengeUsed
 		return nil

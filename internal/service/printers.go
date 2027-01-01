@@ -23,6 +23,10 @@ type PrinterRegistry struct {
 	mu      sync.RWMutex // of the two below
 	ids     []string     // sorted
 	entries map[string]printerEntry
+
+	// printTime gives a printer's print time, nil where it is not known. It is set
+	// before the registry is used.
+	printTime func(ctx context.Context, printerID string) *int64
 }
 
 type printerEntry struct {
@@ -55,6 +59,11 @@ func (r *PrinterRegistry) Add(info domain.PrinterInfo, feed *StatusFeed) error {
 	return nil
 }
 
+// CountPrintTime has the list say how long each printer has printed.
+func (r *PrinterRegistry) CountPrintTime(f func(ctx context.Context, printerID string) *int64) {
+	r.printTime = f
+}
+
 // Rename gives a printer another display name.
 func (r *PrinterRegistry) Rename(id, name string) {
 	r.mu.Lock()
@@ -73,13 +82,22 @@ func (r *PrinterRegistry) Lookup(id string) (PrinterSummary, bool) {
 	if !ok {
 		return PrinterSummary{}, false
 	}
-	return PrinterSummary{e.info, e.feed.Observation(r.maxAge).Link}, true
+	return PrinterSummary{PrinterInfo: e.info, Link: e.feed.Observation(r.maxAge).Link}, true
+}
+
+// all returns the IDs of every printer.
+func (r *PrinterRegistry) all() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.ids)
 }
 
 // PrinterSummary is a printer in the list.
 type PrinterSummary struct {
 	domain.PrinterInfo
 	Link domain.PrinterLink
+	// PrintTimeS is how long it has printed in total, in seconds. Nil: not known.
+	PrintTimeS *int64
 }
 
 // PrinterPage is one page of the list.
@@ -104,6 +122,16 @@ func (r *PrinterRegistry) List(ctx context.Context, c domain.Caller, size int, t
 			return PrinterPage{}, domain.ErrBadPage
 		}
 	}
+	page := r.page(ctx, c, size, after)
+	if r.printTime != nil { // not under the lock: it asks the database
+		for i := range page.Printers {
+			page.Printers[i].PrintTimeS = r.printTime(ctx, page.Printers[i].ID)
+		}
+	}
+	return page, nil
+}
+
+func (r *PrinterRegistry) page(ctx context.Context, c domain.Caller, size int, after string) PrinterPage {
 	var page PrinterPage
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -116,9 +144,9 @@ func (r *PrinterRegistry) List(ctx context.Context, c domain.Caller, size int, t
 			break
 		}
 		e := r.entries[id]
-		page.Printers = append(page.Printers, PrinterSummary{e.info, e.feed.Observation(r.maxAge).Link})
+		page.Printers = append(page.Printers, PrinterSummary{PrinterInfo: e.info, Link: e.feed.Observation(r.maxAge).Link})
 	}
-	return page, nil
+	return page
 }
 
 // Status returns the printer id with its last observation. It fails with

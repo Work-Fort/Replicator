@@ -12,7 +12,8 @@ import (
 )
 
 const jobColumns = `job_id, printer_id, position, status, source_artifact_id, printable_artifact_id, printable_sha256, options_json, options_hash,
-	created_by, created_us, updated_us, dispatch_fence_reason, attempt_id, printer_job_uuid, reconciled_no_id, pause_generation, pause_conn_gen, pause_consumed`
+	created_by, created_us, updated_us, dispatch_fence_reason, attempt_id, printer_job_uuid, reconciled_no_id, pause_generation, pause_conn_gen, pause_consumed,
+	person_issuer, person_subject, person_name, started_us, ended_us, last_layer`
 
 const challengeColumns = `token_sha256, printer_id, job_id, queue_version, connection_generation, printable_sha256, options_hash,
 	bound_human_issuer, bound_human_subject, expires_us, state`
@@ -21,15 +22,36 @@ func scanJob(row interface{ Scan(...any) error }) (*domain.PrintJob, error) {
 	j := &domain.PrintJob{}
 	var options string
 	var created, updated int64
+	var started, ended sql.NullInt64
 	if err := row.Scan(&j.ID, &j.PrinterID, &j.Position, &j.Status, &j.SourceArtifactID, &j.PrintableArtifactID, &j.PrintableSHA256, &options, &j.OptionsHash,
-		&j.CreatedBy, &created, &updated, &j.FenceReason, &j.AttemptID, &j.PrinterJobUUID, &j.ReconciledNoID, &j.PauseGen, &j.PauseConn, &j.PauseConsumed); err != nil {
+		&j.CreatedBy, &created, &updated, &j.FenceReason, &j.AttemptID, &j.PrinterJobUUID, &j.ReconciledNoID, &j.PauseGen, &j.PauseConn, &j.PauseConsumed,
+		&j.Person.Issuer, &j.Person.Subject, &j.Person.Name, &started, &ended, &j.LastLayer); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(options), &j.Options); err != nil {
 		return nil, fmt.Errorf("options of print job %s: %w", j.ID, err)
 	}
 	j.CreatedAt, j.UpdatedAt = time.UnixMicro(created).UTC(), time.UnixMicro(updated).UTC()
+	j.StartedAt, j.EndedAt = timeOf(started), timeOf(ended)
 	return j, nil
+}
+
+// microsOf is a time as it is stored in microseconds, NULL for the zero one, and
+// timeOf is the way back.
+func microsOf(t time.Time) sql.NullInt64 {
+	return sql.NullInt64{Int64: t.UnixMicro(), Valid: !t.IsZero()}
+}
+
+func timeOf(us sql.NullInt64) time.Time {
+	if !us.Valid {
+		return time.Time{}
+	}
+	return time.UnixMicro(us.Int64).UTC()
+}
+
+func secondsOf(j *domain.PrintJob) sql.NullInt64 {
+	d, ok := j.Duration()
+	return sql.NullInt64{Int64: int64(d / time.Second), Valid: ok}
 }
 
 func scanJobs(rows *sql.Rows, err error) ([]*domain.PrintJob, error) {
@@ -63,7 +85,8 @@ func scanChallenge(row interface{ Scan(...any) error }) (*domain.ConfirmationCha
 	return c, nil
 }
 
-// RegisterPrinter makes the printer known, if it is not yet.
+// RegisterPrinter makes the printer known, if it is not yet, and begins to count
+// the prints of its queue.
 func (s *Store) RegisterPrinter(ctx context.Context, p domain.PrinterInfo) error {
 	if err := domain.CheckPrinterID(p.ID); err != nil {
 		return err
@@ -72,6 +95,12 @@ func (s *Store) RegisterPrinter(ctx context.Context, p domain.PrinterInfo) error
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO printers (printer_id, display_name, driver, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (printer_id) DO NOTHING`,
 		p.ID, p.DisplayName, p.Driver.String(), now, now); err != nil {
+		return fmt.Errorf("register printer %s: %w", p.ID, err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO printer_stats (printer_id, queue_since_us) VALUES (?, ?)
+		 ON CONFLICT (printer_id) DO UPDATE SET queue_since_us = COALESCE(printer_stats.queue_since_us, excluded.queue_since_us)`,
+		p.ID, time.Now().UnixMicro()); err != nil {
 		return fmt.Errorf("register printer %s: %w", p.ID, err)
 	}
 	return nil
@@ -163,18 +192,23 @@ func updateQueue(ctx context.Context, db *sql.Tx, printerID string, change func(
 			if err != nil {
 				return fail("store a job", err)
 			}
-			if _, err := db.ExecContext(ctx, `INSERT INTO print_jobs (`+jobColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			if _, err := db.ExecContext(ctx, `INSERT INTO print_jobs (`+jobColumns+`, duration_s) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				j.ID, printerID, j.Position, string(j.Status), j.SourceArtifactID, j.PrintableArtifactID, j.PrintableSHA256, string(options), j.OptionsHash,
 				j.CreatedBy, j.CreatedAt.UnixMicro(), j.UpdatedAt.UnixMicro(), j.FenceReason, j.AttemptID, j.PrinterJobUUID, j.ReconciledNoID,
-				int64(j.PauseGen), int64(j.PauseConn), j.PauseConsumed); err != nil {
+				int64(j.PauseGen), int64(j.PauseConn), j.PauseConsumed,
+				j.Person.Issuer, j.Person.Subject, j.Person.Name, microsOf(j.StartedAt), microsOf(j.EndedAt), j.LastLayer, secondsOf(j)); err != nil {
 				return fail("add a job", err)
 			}
 		case before != j.JobState:
 			if _, err := db.ExecContext(ctx,
 				`UPDATE print_jobs SET position = ?, status = ?, updated_us = ?, dispatch_fence_reason = ?, attempt_id = ?, printer_job_uuid = ?,
-				   reconciled_no_id = ?, pause_generation = ?, pause_conn_gen = ?, pause_consumed = ? WHERE printer_id = ? AND job_id = ?`,
+				   reconciled_no_id = ?, pause_generation = ?, pause_conn_gen = ?, pause_consumed = ?,
+				   person_issuer = ?, person_subject = ?, person_name = ?, started_us = ?, ended_us = ?, last_layer = ?, duration_s = ?
+				 WHERE printer_id = ? AND job_id = ?`,
 				j.Position, string(j.Status), j.UpdatedAt.UnixMicro(), j.FenceReason, j.AttemptID, j.PrinterJobUUID,
-				j.ReconciledNoID, int64(j.PauseGen), int64(j.PauseConn), j.PauseConsumed, printerID, j.ID); err != nil {
+				j.ReconciledNoID, int64(j.PauseGen), int64(j.PauseConn), j.PauseConsumed,
+				j.Person.Issuer, j.Person.Subject, j.Person.Name, microsOf(j.StartedAt), microsOf(j.EndedAt), j.LastLayer, secondsOf(j),
+				printerID, j.ID); err != nil {
 				return fail("store a job", err)
 			}
 		}

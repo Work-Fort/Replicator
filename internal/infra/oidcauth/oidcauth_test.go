@@ -85,6 +85,9 @@ func TestVerifiedCallers(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := domain.Caller{Issuer: iss.URL, Subject: all["sub"].(string), Type: tc.want, DirectHumanSession: tc.want == human}
+			if name == "Pocket ID" {
+				want.Name = "Kim"
+			}
 			if c != want || c.InteractiveHuman() != (tc.want == human) {
 				t.Errorf("caller %+v, want %+v", c, want)
 			}
@@ -92,6 +95,43 @@ func TestVerifiedCallers(t *testing.T) {
 	}
 	if n := iss.Fetches(); n != 1 {
 		t.Errorf("the keys were fetched %d times", n)
+	}
+}
+
+// Only a person has a name, and never one that gives away more than that.
+func TestPersonNames(t *testing.T) {
+	iss := oidctest.New(t)
+	v := verifier(t, Config{Issuer: iss.URL, Audience: aud})
+	for name, tc := range map[string]struct {
+		claims claims
+		want   string
+	}{
+		"name":                 {claims{"name": "Kim Lee", "preferred_username": "kim"}, "Kim Lee"},
+		"user name":            {claims{"preferred_username": "kim"}, "kim"},
+		"name is an address":   {claims{"name": "kim@example.com", "preferred_username": "kim"}, "kim"},
+		"name is the subject":  {claims{"name": "usr_kim"}, ""},
+		"only an address":      {claims{"preferred_username": "kim@example.com", "email": "kim@example.com"}, ""},
+		"address without an @": {claims{"name": "Kim.Example", "email": "kim.example"}, ""},
+		"no string":            {claims{"name": []string{"Kim"}}, ""},
+		"none":                 {claims{}, ""},
+		"agent":                {claims{"name": "Kim", "type": "agent"}, ""},
+		"service":              {claims{"name": "Kim", "type": "service"}, ""},
+		"on behalf":            {claims{"name": "Kim", "act": map[string]string{"sub": "agent-7"}}, ""},
+	} {
+		all := claims{"sub": "usr_kim", "aud": aud}
+		for k, c := range tc.claims {
+			all[k] = c
+		}
+		c, err := v.VerifyToken(t.Context(), iss.Sign("ed", all))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Name != tc.want || c.Person().Name != tc.want {
+			t.Errorf("%s: %q, want %q", name, c.Name, tc.want)
+		}
+		if !c.InteractiveHuman() && c.Person() != (domain.Person{}) {
+			t.Errorf("%s: %+v is no person", name, c.Person())
+		}
 	}
 }
 

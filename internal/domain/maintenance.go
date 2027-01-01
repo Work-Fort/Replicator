@@ -95,16 +95,17 @@ type MaintenanceStore interface {
 	// LatestMaintenanceInterval is the one in use; ErrNotFound if none was
 	// ever set.
 	LatestMaintenanceInterval(ctx context.Context, printerID string) (*MaintenanceInterval, error)
-	// AddMaintenanceRecord records a service and sets its ID and CreatedAt.
-	AddMaintenanceRecord(ctx context.Context, printerID string, r *MaintenanceRecord) error
+	// AddMaintenanceRecord records a service and sets its ID and CreatedAt. The
+	// events are stored with it: all or nothing.
+	AddMaintenanceRecord(ctx context.Context, printerID string, r *MaintenanceRecord, events ...AuditEvent) error
 	// LatestMaintenanceRecord is the service recorded last; ErrNotFound
 	// before the first.
 	LatestMaintenanceRecord(ctx context.Context, printerID string) (*MaintenanceRecord, error)
 	// ListMaintenanceRecords returns every service, newest recorded first.
 	ListMaintenanceRecords(ctx context.Context, printerID string) ([]*MaintenanceRecord, error)
 	// AddMaintenanceLogEntry records a routine entry and sets its ID and
-	// CreatedAt.
-	AddMaintenanceLogEntry(ctx context.Context, printerID string, e *MaintenanceLogEntry) error
+	// CreatedAt. The events are stored with it: all or nothing.
+	AddMaintenanceLogEntry(ctx context.Context, printerID string, e *MaintenanceLogEntry, events ...AuditEvent) error
 	// ListMaintenanceLog returns every routine entry, newest done first
 	// (then newest recorded first).
 	ListMaintenanceLog(ctx context.Context, printerID string) ([]*MaintenanceLogEntry, error)
