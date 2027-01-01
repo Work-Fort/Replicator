@@ -34,6 +34,22 @@ jobs:
       - run: go test -race ./...
       - run: go build ./...
 
+  # Runs the real SolidCraft editor in Chrome. Its build is downloaded, checked
+  # against the checksum in bundle.go, and never part of this repository.
+  cadlive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -v ./internal/cadlive
+        env:
+          CADLIVE_BROWSER: "1"
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 15
