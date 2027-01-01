@@ -1,4 +1,4 @@
-package cc2
+package driver
 
 import (
 	"context"
@@ -20,13 +20,6 @@ import (
 	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
-)
-
-// The codes of a download that gave no file.
-const (
-	codeDownload  = "download_failed"
-	codeDigest    = "sha256_mismatch"
-	codeUntrusted = "untrusted_storage"
 )
 
 const (
@@ -72,14 +65,14 @@ var (
 // proxy. Every error is a *NotSentError, and none has the link, which is a secret.
 func Fetch(ctx context.Context, cmd *replicatorv1.BridgeUploadCommand, opts FetchOptions) (*File, error) {
 	if !domain.CheckAttemptID(cmd.GetAttemptId()) || cmd.GetFilename() != domain.AttemptFilename(cmd.GetAttemptId()) {
-		return nil, invalid("the file is not the one of the attempt")
+		return nil, Invalid("the file is not the one of the attempt")
 	}
 	if !digestForm.MatchString(cmd.GetPrintableSha256()) || cmd.GetSizeBytes() <= 0 {
-		return nil, invalid("the file has no digest or no size")
+		return nil, Invalid("the file has no digest or no size")
 	}
 	u, err := url.Parse(cmd.GetDownloadUrl())
 	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Hostname() == "" || u.User != nil {
-		return nil, invalid("the link is not valid") // err would quote it
+		return nil, Invalid("the link is not valid") // err would quote it
 	}
 	f, err := os.CreateTemp(opts.Dir, "replicator-bridge-*.gcode")
 	if err != nil {
@@ -94,7 +87,7 @@ func Fetch(ctx context.Context, cmd *replicatorv1.BridgeUploadCommand, opts Fetc
 }
 
 func downloadFailed() *NotSentError {
-	return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_DOWNLOAD_FAILED, codeDownload, errDownload)
+	return NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_DOWNLOAD_FAILED, CodeDownload, errDownload)
 }
 
 func (f *File) fill(ctx context.Context, link string, trusted []string) error {
@@ -110,7 +103,7 @@ func (f *File) fill(ctx context.Context, link string, trusted []string) error {
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.Do(req)
 	if errors.Is(err, errUntrusted) {
-		return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_UNTRUSTED_STORAGE, codeUntrusted, errUntrusted)
+		return NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_UNTRUSTED_STORAGE, CodeUntrusted, errUntrusted)
 	}
 	if err != nil {
 		return downloadFailed() // err has the link
@@ -133,7 +126,7 @@ func (f *File) fill(ctx context.Context, link string, trusted []string) error {
 		return downloadFailed()
 	}
 	if n != f.Size || hex.EncodeToString(digest.Sum(nil)) != f.SHA256 {
-		return notSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_SHA256_MISMATCH, codeDigest, errors.New("the file is not the one that was confirmed"))
+		return NotSent(replicatorv1.BridgeNotSentReason_BRIDGE_NOT_SENT_REASON_SHA256_MISMATCH, CodeDigest, errors.New("the file is not the one that was confirmed"))
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return downloadFailed()

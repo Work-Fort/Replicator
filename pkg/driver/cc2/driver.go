@@ -16,6 +16,7 @@ import (
 
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/infra/printer"
+	"github.com/Work-Fort/Replicator/pkg/driver"
 )
 
 // Defaults of Config.
@@ -137,7 +138,9 @@ func (d *Driver) Link() *replicatorv1.BridgeLinkUpdate {
 	allowed := d.controlAllowed()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return &replicatorv1.BridgeLinkUpdate{LocalLinkGen: d.gen, Link: proto.CloneOf(d.link), AllowControl: allowed}
+	return &replicatorv1.BridgeLinkUpdate{
+		LocalLinkGen: d.gen, Link: proto.CloneOf(d.link), AllowControl: allowed, ControlAvailability: driver.Availability(allowed, d.up, driver.ControlAccepted),
+	}
 }
 
 // Host is the address that the printer was last found at, to be kept for the
@@ -270,7 +273,7 @@ func (d *Driver) connect(ctx context.Context, h Handler, tell func(error)) (wasU
 			}
 			t := telemetryOf(st)
 			h.OnTelemetry(&replicatorv1.BridgeTelemetry{
-				LocalLinkGen: gen, ObservedAt: observed, Telemetry: t, Observation: observationOf(o, t.ExceptionCodes),
+				LocalLinkGen: gen, ObservedAt: observed, Telemetry: t, Observation: driver.ObservationProto(o, t.ExceptionCodes),
 			})
 		},
 	})

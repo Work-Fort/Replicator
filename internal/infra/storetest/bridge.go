@@ -31,7 +31,9 @@ func testBridgedPrinters(t *testing.T, b Backend) {
 	claim(nil, first)
 	claim(nil, renamed)
 	claim(nil, renamed)
-	claim(nil, bridgedPrinter(printerB, "", "usr_eve"))
+	bambu := bridgedPrinter(printerB, "", "usr_eve")
+	bambu.Driver = domain.DriverBambuLAN
+	claim(nil, bambu)
 	claim(domain.ErrPrinterTaken, bridgedPrinter("prt_c", "Mine", "usr_eve"))
 	claim(domain.ErrPrinterTaken, bridgedPrinter(printerA, "Mine", "usr_kim")) // the daemon's own
 	// The same subject of another issuer is somebody else.
@@ -64,7 +66,7 @@ func testBridgedPrinters(t *testing.T, b Backend) {
 			t.Errorf("claim %d: %v", i, err)
 		}
 	}
-	want := []domain.BridgedPrinter{bridgedPrinter(printerB, "", "usr_eve"), renamed, bridgedPrinter("prt_race", "", won)}
+	want := []domain.BridgedPrinter{bambu, renamed, bridgedPrinter("prt_race", "", won)}
 	for _, st := range []domain.Store{s, open(t, b, dsn)} { // also after a restart
 		if got, err := st.ListBridgedPrinters(ctx); err != nil || !slices.Equal(got, want) {
 			t.Errorf("the bridged printers are %v, %v; want %v", got, err, want)

@@ -1,4 +1,4 @@
-package cc2
+package driver
 
 import (
 	"crypto/sha256"
@@ -14,6 +14,8 @@ import (
 
 	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
 )
+
+const fileName = "attempt_01234567-89ab-4def-8123-456789abcdef.gcode"
 
 func TestPublicAddr(t *testing.T) {
 	for a, want := range map[string]bool{
@@ -89,8 +91,8 @@ func TestFetch(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		"/file?secret=1": "", "/moved?secret=1": "",
-		"/short": codeDownload, "/long": codeDigest, "/other": codeDigest, "/gzip": codeDownload, "/partial": codeDownload, "/none": codeDownload,
-		"/loop": codeDownload, "/scheme": codeDownload, "/device": codeUntrusted, "/metadata": codeUntrusted,
+		"/short": CodeDownload, "/long": CodeDigest, "/other": CodeDigest, "/gzip": CodeDownload, "/partial": CodeDownload, "/none": CodeDownload,
+		"/loop": CodeDownload, "/scheme": CodeDownload, "/device": CodeUntrusted, "/metadata": CodeUntrusted,
 	} {
 		f, err := Fetch(t.Context(), command(storage.URL+path), opts)
 		if want == "" {
@@ -126,8 +128,8 @@ func TestFetch(t *testing.T) {
 		c := command(storage.URL + "/file")
 		change(c)
 		var ns *NotSentError
-		if f, err := Fetch(t.Context(), c, opts); f != nil || !errors.As(err, &ns) || ns.code != codeInvalidCommand {
-			t.Errorf("%s: %v, want %s", name, err, codeInvalidCommand)
+		if f, err := Fetch(t.Context(), c, opts); f != nil || !errors.As(err, &ns) || ns.code != CodeInvalidCommand {
+			t.Errorf("%s: %v, want %s", name, err, CodeInvalidCommand)
 		}
 	}
 	if left, _ := os.ReadDir(opts.Dir); len(left) != 0 {

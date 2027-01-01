@@ -201,11 +201,19 @@ func (b *fakeBridge) again() bool {
 }
 
 func (b *fakeBridge) link(gen uint64, phase replicatorv1.LinkPhase, reason string, allow bool) {
+	control := replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_WATCH_ONLY
+	if allow {
+		control = replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_AVAILABLE
+	}
+	b.linkWith(gen, phase, reason, allow, control)
+}
+
+func (b *fakeBridge) linkWith(gen uint64, phase replicatorv1.LinkPhase, reason string, allow bool, control replicatorv1.PrinterControlAvailability) {
 	b.mu.Lock()
 	b.gen, b.last = gen, nil
 	b.mu.Unlock()
 	b.send(&replicatorv1.BridgeClientFrame{Payload: &replicatorv1.BridgeClientFrame_LinkUpdate{LinkUpdate: &replicatorv1.BridgeLinkUpdate{
-		LocalLinkGen: gen, Link: &replicatorv1.LinkState{Phase: phase, Reason: reason}, AllowControl: allow,
+		LocalLinkGen: gen, Link: &replicatorv1.LinkState{Phase: phase, Reason: reason}, AllowControl: allow, ControlAvailability: control,
 	}}})
 }
 

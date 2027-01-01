@@ -84,11 +84,7 @@ func (s *Store) ListBridgedPrinters(ctx context.Context) ([]domain.BridgedPrinte
 		if err := rows.Scan(&p.ID, &p.DisplayName, &driver, &p.Owner.Issuer, &p.Owner.Subject); err != nil {
 			return nil, fmt.Errorf("list bridged printers: %w", err)
 		}
-		for _, d := range []domain.PrinterDriver{domain.DriverElegooCC2, domain.DriverFake} {
-			if d.String() == driver {
-				p.Driver = d
-			}
-		}
+		p.Driver = domain.ParsePrinterDriver(driver)
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {

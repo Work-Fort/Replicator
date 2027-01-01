@@ -46,6 +46,8 @@ func helloFromProto(h *replicatorv1.BridgeHello) (service.BridgeHello, error) {
 		out.Driver = domain.DriverElegooCC2
 	case replicatorv1.PrinterDriver_PRINTER_DRIVER_FAKE:
 		out.Driver = domain.DriverFake
+	case replicatorv1.PrinterDriver_PRINTER_DRIVER_BAMBU_LAN:
+		out.Driver = domain.DriverBambuLAN
 	default:
 		return out, errBadFrame
 	}
@@ -63,7 +65,7 @@ var bridgeLinkReasons = []domain.LinkReason{
 }
 
 func linkUpdateFromProto(u *replicatorv1.BridgeLinkUpdate) (service.BridgeLinkUpdate, error) {
-	out := service.BridgeLinkUpdate{LocalLinkGen: u.GetLocalLinkGen(), AllowControl: u.GetAllowControl()}
+	out := service.BridgeLinkUpdate{LocalLinkGen: u.GetLocalLinkGen(), AllowControl: u.GetAllowControl(), Control: bridgeControls[u.GetControlAvailability()]}
 	switch u.GetLink().GetPhase() {
 	case replicatorv1.LinkPhase_LINK_PHASE_UP:
 		out.Phase = domain.LinkUp
@@ -82,6 +84,7 @@ func linkUpdateFromProto(u *replicatorv1.BridgeLinkUpdate) (service.BridgeLinkUp
 
 var (
 	bridgeStates     = invert(statesToProto)
+	bridgeControls   = invert(controlsToProto) // a value that is not known is domain.ControlUnknown
 	bridgeConditions = map[replicatorv1.BridgeDriverCondition]domain.Condition{
 		replicatorv1.BridgeDriverCondition_BRIDGE_DRIVER_CONDITION_IDLE:        domain.ConditionIdle,
 		replicatorv1.BridgeDriverCondition_BRIDGE_DRIVER_CONDITION_COMPLETED:   domain.ConditionCompleted,

@@ -131,3 +131,21 @@ func TestPrinterSerial(t *testing.T) {
 		t.Errorf("from the environment: %q", got.Reveal())
 	}
 }
+
+func TestPrinterKind(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if PrinterKind() != "" || PrinterCertSHA256() != "" {
+		t.Errorf("without any configured: %q, %q", PrinterKind(), PrinterCertSHA256())
+	}
+	t.Setenv("REPLICATOR_PRINTER_DRIVER", " bambu_lan ")
+	t.Setenv("REPLICATOR_PRINTER_CERT_SHA256", " ab12 ")
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if PrinterKind() != "bambu_lan" || PrinterCertSHA256() != "ab12" {
+		t.Errorf("from the environment: %q, %q", PrinterKind(), PrinterCertSHA256())
+	}
+}

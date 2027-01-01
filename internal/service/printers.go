@@ -133,7 +133,7 @@ func (r *PrinterRegistry) Status(ctx context.Context, c domain.Caller, id string
 		return domain.PrinterReading{}, domain.ErrPrinterNotFound
 	}
 	o := e.feed.Observation(r.maxAge)
-	out := domain.PrinterReading{PrinterInfo: e.info, Link: o.Link, Freshness: o.Freshness, ObservedAt: o.ObservedAt}
+	out := domain.PrinterReading{PrinterInfo: e.info, Link: o.Link, Freshness: o.Freshness, Control: o.Control, ObservedAt: o.ObservedAt}
 	if o.Status != nil {
 		out.Telemetry = domain.TelemetryOf(o.Status)
 	}
