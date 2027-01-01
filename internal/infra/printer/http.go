@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
 )
@@ -26,6 +27,21 @@ import (
 // UploadChunkSize is the PUT chunk size: "max 1MB per chunk"
 // (ElegooFdmCC2HttpTransfer::doUpload).
 const UploadChunkSize = 1024 * 1024
+
+// NewHTTPClient returns a client for requests to a printer, which carry the
+// access code: it uses no proxy, whatever the environment says, and follows no
+// redirect, so the code goes to the address it is meant for and no other. A
+// redirect is returned as the response. dial opens the connections, nil: as
+// usual.
+func NewHTTPClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	return &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DialContext: dial, IdleConnTimeout: 90 * time.Second},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
 
 func (c *Client) baseURL() string {
 	return "http://" + net.JoinHostPort(c.opts.Host, strconv.Itoa(c.opts.HTTPPort))
@@ -97,6 +113,10 @@ func (c *Client) UploadFile(ctx context.Context, path, name string, opts *domain
 // X-File-Name, X-File-MD5 (lower-case hex) and X-Token. Each chunk must
 // answer HTTP 200 with {"error_code":0}.
 func (c *Client) Upload(ctx context.Context, r io.ReadSeeker, name string, opts *domain.UploadOptions) error {
+	return c.uploadVia(ctx, c.opts.HTTPClient, r, name, opts)
+}
+
+func (c *Client) uploadVia(ctx context.Context, hc *http.Client, r io.ReadSeeker, name string, opts *domain.UploadOptions) error {
 	if opts == nil {
 		opts = &domain.UploadOptions{}
 	}
@@ -127,7 +147,7 @@ func (c *Client) Upload(ctx context.Context, r io.ReadSeeker, name string, opts 
 		if err != nil {
 			return fmt.Errorf("replicator: upload: reading at %d: %w", off, err)
 		}
-		if err := c.putChunk(ctx, buf[:n], off, total, name, sum); err != nil {
+		if err := c.putChunk(ctx, hc, buf[:n], off, total, name, sum); err != nil {
 			return err
 		}
 		off += int64(n)
@@ -138,7 +158,7 @@ func (c *Client) Upload(ctx context.Context, r io.ReadSeeker, name string, opts 
 	return nil
 }
 
-func (c *Client) putChunk(ctx context.Context, data []byte, off, total int64, name, sum string) error {
+func (c *Client) putChunk(ctx context.Context, hc *http.Client, data []byte, off, total int64, name, sum string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL()+"/upload", bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -152,7 +172,7 @@ func (c *Client) putChunk(ctx context.Context, data []byte, off, total int64, na
 	req.Header.Set("X-File-MD5", sum)
 	req.Header.Set("X-Token", c.opts.AccessCode)
 
-	resp, err := c.opts.HTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("replicator: upload chunk at %d: %w", off, err)
 	}

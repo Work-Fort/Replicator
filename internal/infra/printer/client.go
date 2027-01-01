@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -71,7 +72,8 @@ type Options struct {
 	DisableReconnect bool
 
 	// HTTPClient is used for /system/info, upload, download and the camera.
-	// Defaults to a client with no overall timeout (requests use contexts).
+	// Defaults to NewHTTPClient(nil), which has no overall timeout (requests
+	// use contexts).
 	HTTPClient *http.Client
 	// Logger receives debug/info/warn logs. Defaults to discarding.
 	Logger *slog.Logger
@@ -115,7 +117,7 @@ func (o *Options) setDefaults() {
 		o.ReconnectInterval = DefaultReconnectInterval
 	}
 	if o.HTTPClient == nil {
-		o.HTTPClient = &http.Client{}
+		o.HTTPClient = NewHTTPClient(nil)
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -311,6 +313,7 @@ func (c *Client) connect(ctx context.Context) error {
 		SetResumeSubs(false).
 		SetOrderMatters(true). // status deltas must merge in order
 		SetConnectTimeout(c.opts.ConnectTimeout).
+		SetCustomOpenConnectionFn(openDirect).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			c.sessionDown(bg, cn, fmt.Errorf("%w: %w", domain.ErrConnectionLost, err))
 		})
@@ -387,6 +390,12 @@ func (c *Client) connect(ctx context.Context) error {
 		c.opts.OnConnectionChange(true, nil)
 	}
 	return nil
+}
+
+// openDirect opens the broker's connection. paho's own way takes a proxy from
+// the environment, which would then be given the access code.
+func openDirect(broker *url.URL, o mqtt.ClientOptions) (net.Conn, error) {
+	return (&net.Dialer{Timeout: o.ConnectTimeout}).Dial("tcp", broker.Host)
 }
 
 // sessionDown handles a lost session: fail pending requests, reset the status
