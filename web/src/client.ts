@@ -266,8 +266,11 @@ export function createClient(apiBase: string) {
       if (!challenge) throw new RequestError(502);
       return challenge;
     },
-    /** Starts a print. Call it only when a person said, for this challenge, that the bed is clear. */
-    async confirmStart(c: ConfirmationChallenge): Promise<void> {
+    /**
+     * Starts a print. Call it only when a person said, for this challenge, that
+     * the bed is clear. The printer itself can still refuse the job that it returns.
+     */
+    async confirmStart(c: ConfirmationChallenge): Promise<PrintJob | undefined> {
       const start = create(ConfirmStartRequestSchema, {
         confirmationToken: c.confirmationToken,
         bedClearConfirmed: true,
@@ -276,7 +279,7 @@ export function createClient(apiBase: string) {
         expectedPrintableSha256: c.printableSha256,
         expectedOptionsHash: c.optionsHash,
       });
-      await call(ConfirmStartResponseSchema, jobPath(c.jobId, 'confirm-start'), undefined, toWireJson(ConfirmStartRequestSchema, start));
+      return (await call(ConfirmStartResponseSchema, jobPath(c.jobId, 'confirm-start'), undefined, toWireJson(ConfirmStartRequestSchema, start))).job;
     },
     async pause(job: string): Promise<void> {
       await call(PrintJobResponseSchema, jobPath(job, 'pause'), undefined, {});

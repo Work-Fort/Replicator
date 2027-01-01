@@ -2,11 +2,11 @@
 // ended, each with a picture of its model. A print starts only through ConfirmDialog.
 import { JobStatus, PrinterState, type Artifact, type PrinterStatus, type PrinterSummary, type PrintJob } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
-import { createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { isWaiting, type Client } from './client';
 import { copy } from './copy';
 import { moment } from './format';
-import { createFiles, JobNotice } from './jobs';
+import { createFiles, JobNotice, needsDeveloperMode } from './jobs';
 import { jobLabel } from './labels';
 import { Preview } from './preview';
 import { Progress } from './progress';
@@ -70,6 +70,31 @@ export function Queue(props: { client: Client; stills: Stills }) {
   const head = () => queued().slice(0, 1);
   const next = () => queued().slice(1);
   const ended = () => items().filter(hasEnded);
+  // The printer answers a start after the dialog is closed. One that it refused
+  // ends the job or puts it back in the queue, without the reason.
+  const [started, setStarted] = createSignal<PrintJob | undefined>(undefined, { ownedWrite: true });
+  const outcome = () => {
+    const before = started();
+    // A list from before the start says nothing about it.
+    return before && items().find((j) => j.jobId === before.jobId && j.queueVersion >= before.queueVersion);
+  };
+  const didNotStart = () => {
+    const job = outcome();
+    return job?.status === JobStatus.FAILED || job?.status === JobStatus.QUEUED ? job : undefined;
+  };
+  createEffect(
+    () => outcome()?.status,
+    (status) => {
+      // It did start: how it ends is another matter.
+      if (status === JobStatus.PRINTING || status === JobStatus.PAUSED) setStarted(undefined);
+    },
+  );
+  const { answer: starter } = createQuery(
+    () => didNotStart()?.printerId,
+    (signal) => props.client.status(started()!.printerId, signal),
+    QUEUE_POLL,
+  );
+  const refused = () => (needsDeveloperMode(starter().data) ? didNotStart()?.jobId : undefined);
   const close = () => setOpen(undefined);
   const forPrinter = (is: Open['is']) => {
     const now = open();
@@ -119,18 +144,18 @@ export function Queue(props: { client: Client; stills: Stills }) {
           <Show when={head().length > 0}>
             <Group title={words.activeSection}>
               <For each={head()} keyed={(j: PrintJob) => j.jobId}>
-                {(job) => <Head client={props.client} stills={props.stills} job={job()} onOpen={setOpen} onChanged={list.refresh} />}
+                {(job) => <Head client={props.client} stills={props.stills} job={job()} refused={refused()} onOpen={setOpen} onChanged={list.refresh} />}
               </For>
             </Group>
           </Show>
           <Show when={next().length > 0}>
             <Group title={words.waitingSection}>
-              <Rows jobs={next()} client={props.client} stills={props.stills} onOpen={setOpen} />
+              <Rows jobs={next()} refused={refused()} client={props.client} stills={props.stills} onOpen={setOpen} />
             </Group>
           </Show>
           <Show when={ended().length > 0}>
             <Group title={words.historySection}>
-              <Rows jobs={ended()} client={props.client} stills={props.stills} onOpen={setOpen} />
+              <Rows jobs={ended()} refused={refused()} client={props.client} stills={props.stills} onOpen={setOpen} />
             </Group>
           </Show>
         </div>
@@ -146,7 +171,7 @@ export function Queue(props: { client: Client; stills: Stills }) {
         {(p) => <StopDialog {...common} printer={p} />}
       </Show>
       <Show when={forJob('confirm')} keyed>
-        {(job) => <ConfirmDialog {...common} job={job} printer={printers().find((p) => p.printerId === job.printerId)?.displayName || job.printerId} />}
+        {(job) => <ConfirmDialog {...common} job={job} onStarted={setStarted} printer={printers().find((p) => p.printerId === job.printerId)?.displayName || job.printerId} />}
       </Show>
       <Show when={forJob('cancel')} keyed>
         {(job) => <CancelDialog {...common} job={job} />}
@@ -243,7 +268,7 @@ function JobBody(props: {
 }
 
 /** The head of the queue, with how far it is and what a person can do. */
-function Head(props: { client: Client; stills: Stills; job: PrintJob; onOpen: (what: Open) => void; onChanged: () => void }) {
+function Head(props: { client: Client; stills: Stills; job: PrintJob; refused: string | undefined; onOpen: (what: Open) => void; onChanged: () => void }) {
   const job = () => props.job;
   const { seen, watch } = createSeen();
   const files = createFiles(props.client, job);
@@ -292,7 +317,7 @@ function Head(props: { client: Client; stills: Stills; job: PrintJob; onOpen: (w
         <Show when={progress()}>
           <Progress progress={progress()} paused={status() === JobStatus.PAUSED} apart large />
         </Show>
-        <JobNotice status={status()} />
+        <JobNotice status={status()} refused={props.refused === job().jobId} />
         <Show when={failed()}>
           <Notice color="error">{words.controlError}</Notice>
         </Show>
@@ -328,17 +353,18 @@ function Head(props: { client: Client; stills: Stills; job: PrintJob; onOpen: (w
   );
 }
 
-function Rows(props: { client: Client; stills: Stills; jobs: PrintJob[]; onOpen: (what: Open) => void }) {
+/** `refused` is the job whose start the printer refused for want of Developer Mode. */
+function Rows(props: { client: Client; stills: Stills; jobs: PrintJob[]; refused: string | undefined; onOpen: (what: Open) => void }) {
   return (
     <ul style={{ 'list-style': 'none', margin: '0', padding: '0' }}>
       <For each={props.jobs} keyed={(j: PrintJob) => j.jobId}>
-        {(job) => <Row client={props.client} stills={props.stills} job={job()} onOpen={props.onOpen} />}
+        {(job) => <Row client={props.client} stills={props.stills} job={job()} refused={props.refused === job().jobId} onOpen={props.onOpen} />}
       </For>
     </ul>
   );
 }
 
-function Row(props: { client: Client; stills: Stills; job: PrintJob; onOpen: (what: Open) => void }) {
+function Row(props: { client: Client; stills: Stills; job: PrintJob; refused: boolean; onOpen: (what: Open) => void }) {
   const job = () => props.job;
   // Only the files of jobs in sight are asked for.
   const { seen, watch } = createSeen();
@@ -352,7 +378,7 @@ function Row(props: { client: Client; stills: Stills; job: PrintJob; onOpen: (wh
   return (
     <li ref={watch} data-job={job().jobId} style={{ 'padding-block': 'var(--void-space-4)', 'border-block-start': '1px solid var(--void-color-border)' }}>
       <JobBody client={props.client} stills={props.stills} job={job()} files={files} seen={seen()} menu={<Menu size="sm" of={name()} items={menu()} />}>
-        <JobNotice status={job().status} />
+        <JobNotice status={job().status} refused={props.refused} />
       </JobBody>
     </li>
   );

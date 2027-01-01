@@ -1263,6 +1263,89 @@ describe('queue', () => {
     expect(calls.some((c) => c.url.includes('confirm-start'))).toBe(false);
   });
 
+  describe('a start that the printer does not take', () => {
+    const SAYS = 'The printer did not start the print. Check that Developer Mode is on.';
+    const notReady = () => new Response(JSON.stringify({ status: 409, code: 'printer_not_ready' }), { status: 409 });
+    const control = (driver: string, availability: string) => ({ driver: `PRINTER_DRIVER_${driver}`, control_availability: `PRINTER_CONTROL_AVAILABILITY_${availability}`, state: 'PRINTER_STATE_IDLE' });
+    /** The queue as `acting`, with what printer a says of itself. */
+    const printing = (jobs: object[], act: (c: Call) => unknown, now: () => object) => {
+      acting(jobs, act);
+      const rest = answer;
+      answer = (c) => (c.url.endsWith('/printers/a/status') ? status('a', now()) : rest(c));
+    };
+    const confirm = async () => {
+      await press('Confirm & start');
+      await change(dialog().querySelector('void-checkbox')!, { checked: true, value: 'on' });
+      await press('Start print', dialog());
+    };
+
+    it.each([
+      ['BAMBU_LAN', 'DEVELOPER_MODE_OFF', SAYS],
+      ['BAMBU_LAN', 'UNAVAILABLE', SAYS],
+      ['BAMBU_LAN', 'AVAILABLE', 'Could not start print.'],
+      ['BAMBU_LAN', 'WATCH_ONLY', 'Could not start print.'],
+      ['ELEGOO_CC2', 'UNAVAILABLE', 'Could not start print.'],
+    ])('%s, %s: says so in the dialog, before and after the confirmation', async (driver, availability, says) => {
+      let challenged = false;
+      printing([startable], (c) => (challenged && c.url.endsWith('/confirmation-challenge') ? challenge() : notReady()), () => control(driver, availability));
+      await open('/queue');
+      await press('Confirm & start');
+      expect(text(dialog())).toContain(says);
+      await press('Cancel', dialog());
+      challenged = true;
+      await confirm();
+      expect(text(dialog())).toContain(says);
+      expect(text(dialog()).includes(SAYS)).toBe(says === SAYS);
+    });
+
+    it('says so for the code itself, and nothing of it when the status cannot be read', async () => {
+      let reply = () => new Response(JSON.stringify({ status: 409, code: 'developer_mode_off' }), { status: 409 });
+      acting([startable], () => reply());
+      await open('/queue');
+      await press('Confirm & start');
+      expect(text(dialog())).toContain(SAYS);
+      await press('Cancel', dialog());
+      reply = notReady;
+      await press('Confirm & start');
+      expect(text(dialog())).toContain('Could not start print.');
+    });
+
+    it.each([['FAILED', 0], ['QUEUED', 1]])('says so when the printer refuses it later, and the job is %s', async (ended, position) => {
+      const jobs = [startable];
+      let availability = 'AVAILABLE';
+      const act = (c: Call) => (c.url.endsWith('/confirmation-challenge') ? challenge() : { job: job('1', 'DISPATCHING', { queue_version: '8' }) });
+      printing(jobs, act, () => control('BAMBU_LAN', availability));
+      await open('/queue');
+      await confirm();
+      // The list is still the one from before the start.
+      expect(dialog()).toBeNull();
+      availability = 'DEVELOPER_MODE_OFF';
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(text()).not.toContain(SAYS);
+      jobs[0] = job('1', ended, { queue_version: '9', position });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(text(row('1'))).toContain(SAYS);
+      // It is on now.
+      availability = 'AVAILABLE';
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(text()).not.toContain(SAYS);
+    });
+
+    it('does not say so of a print that did start, or that was not started here', async () => {
+      const jobs = [startable, job('2', 'FAILED', { position: 0, queue_version: '9' })];
+      const act = (c: Call) => (c.url.endsWith('/confirmation-challenge') ? challenge() : { job: job('1', 'DISPATCHING', { queue_version: '8' }) });
+      printing(jobs, act, () => control('BAMBU_LAN', 'DEVELOPER_MODE_OFF'));
+      await open('/queue');
+      await confirm();
+      for (const [state, version] of [['PRINTING', '9'], ['FAILED', '10']] as const) {
+        jobs[0] = job('1', state, { queue_version: version, position: state === 'FAILED' ? 0 : 1 });
+        await vi.advanceTimersByTimeAsync(6_000);
+      }
+      expect(text(row('1'))).toContain('Failed');
+      expect(text()).not.toContain(SAYS);
+    });
+  });
+
   it('supports enqueue, reorder, pause, resume, cancel, reconcile, and emergency stop via typed API', async () => {
     const files = {
       g1: file('g1', 'GCODE'),
