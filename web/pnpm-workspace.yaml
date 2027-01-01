@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - '@voidable/model-viewer'
+  - '@voidable/theme'
+  - '@voidable/ui'
+  - '@workfort/proto'

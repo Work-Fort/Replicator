@@ -1,0 +1,21 @@
+# replicator daemon, on the server: holds the one connection to the printer and
+# serves the REST API (on loopback unless bind says otherwise). It is
+# status-only: it reads from the printer and never controls it. A systemd user
+# unit; see "Running the daemon" in README.md.
+#
+# Configuration: ~/.config/replicator/config.yaml, and the secrets (the access
+# code) in ~/.config/replicator/secrets.yaml, mode 600. The daemon refuses to
+# start with a secrets file that others can read.
+[Unit]
+Description=replicator daemon (Elegoo Centauri Carbon 2)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/replicator daemon
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

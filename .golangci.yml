@@ -1,0 +1,126 @@
+# golangci-lint configuration for replicator. Run it with `golangci-lint run ./...`,
+# here and in tests/e2e.
+version: "2"
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    # The architecture's import rules (see README.md, Layout).
+    - depguard
+    # A context must reach every call that can take one.
+    - contextcheck
+    - noctx
+    - errorlint
+    - misspell
+    - unconvert
+  settings:
+    depguard:
+      rules:
+        domain:
+          # The domain is the core: standard library only, and the state
+          # machine library the architecture guide puts there (stateless has
+          # no dependencies of its own).
+          files:
+            - "**/internal/domain/**"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/qmuntal/stateless
+        service:
+          # Services depend on the domain's ports, never on an adapter or a
+          # library. (Their tests may dial a fake printer through an adapter.)
+          files:
+            - "**/internal/service/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/Work-Fort/Replicator/internal/domain
+        adapters:
+          # An adapter does not reach into another adapter: what it needs from
+          # one comes in as a port. (Tests wire the real ones together.)
+          files:
+            - "**/internal/infra/elegooslicer/**"
+            - "**/internal/infra/httpapi/**"
+            - "**/internal/infra/localfs/**"
+            - "**/internal/infra/artifactfs/**"
+            - "**/internal/infra/sqlite/**"
+            - "**/internal/infra/postgres/**"
+            - "**/internal/infra/sharkfin/**"
+            - "**/internal/infra/oidcauth/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/Work-Fort/Replicator/internal/infra
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/config
+              desc: configuration is handed in by the command
+            - pkg: github.com/Work-Fort/Replicator/cmd
+              desc: the dependency points inward, from the commands to the adapters
+        printer:
+          files:
+            - "**/internal/infra/printer/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/elegooslicer
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/httpapi
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/localfs
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/sqlite
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/postgres
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/sharkfin
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/db
+              desc: adapters talk to each other through domain ports
+            - pkg: github.com/Work-Fort/Replicator/internal/service
+              desc: the dependency points inward, from service to domain
+            - pkg: github.com/Work-Fort/Replicator/internal/config
+              desc: configuration is handed in by the command
+            - pkg: github.com/Work-Fort/Replicator/cmd
+              desc: the dependency points inward, from the commands to the adapters
+        clients:
+          # The client side (the admin commands) talks to the daemon, never to
+          # the printer: only the daemon holds that.
+          files:
+            - "**/cmd/admin/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/printer
+              desc: only the daemon connects to the printer
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/db
+              desc: only the daemon has the database
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/sqlite
+              desc: only the daemon has the database
+            - pkg: github.com/Work-Fort/Replicator/internal/infra/postgres
+              desc: only the daemon has the database
+            - pkg: github.com/Work-Fort/Replicator/cmd/daemon
+              desc: the commands are independent of each other
+        daemon:
+          # The daemon has no slicer.
+          # It may read the printer list ElegooSlicer keeps (elegooslicer's
+          # PrinterList), which is why the package itself is not denied here;
+          # the README's layout section says what it uses of it.
+          files:
+            - "**/cmd/daemon/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/Work-Fort/Replicator/cmd/admin
+              desc: the commands are independent of each other
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Work-Fort/Replicator
+
+issues:
+  # Report everything: no per-linter or per-message cap.
+  max-issues-per-linter: 0
+  max-same-issues: 0

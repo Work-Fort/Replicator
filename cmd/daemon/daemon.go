@@ -1,0 +1,798 @@
+// Package daemon implements the daemon subcommand: the long-running
+// process, run as a systemd user service. It is the composition root: it
+// builds the adapters (the printer connection, the store), hands their ports
+// to the services and the HTTP handlers, and runs the server.
+//
+// It also owns the database (SQLite by default, PostgreSQL by DSN): the
+// per-slot filament tallies, the lifetime counter and the maintenance log
+// survive a restart there.
+//
+// The daemon owns the single connection to the printer, and is status-only
+// unless actuation.enable is set: it reads the printer's status, files, Canvas,
+// history and timelapse videos, and never commands the printer or writes to it.
+// What it serves and runs is handed the printer as a domain.PrinterReader, which
+// has no method that would. With actuation.enable the print queue, and nothing
+// else, also gets a driver that can.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/Work-Fort/Replicator/internal/cli/exit"
+	"github.com/Work-Fort/Replicator/internal/config"
+	"github.com/Work-Fort/Replicator/internal/domain"
+	"github.com/Work-Fort/Replicator/internal/infra/artifactfs"
+	"github.com/Work-Fort/Replicator/internal/infra/db"
+	"github.com/Work-Fort/Replicator/internal/infra/elegooslicer"
+	"github.com/Work-Fort/Replicator/internal/infra/fakeprinter"
+	"github.com/Work-Fort/Replicator/internal/infra/httpapi"
+	"github.com/Work-Fort/Replicator/internal/infra/localfs"
+	"github.com/Work-Fort/Replicator/internal/infra/oidcauth"
+	"github.com/Work-Fort/Replicator/internal/infra/printer"
+	"github.com/Work-Fort/Replicator/internal/infra/sharkfin"
+	"github.com/Work-Fort/Replicator/internal/service"
+	"github.com/Work-Fort/Replicator/web"
+)
+
+// NewCmd creates the daemon subcommand.
+func NewCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "daemon",
+		Short: "Start the daemon: the printer connection and the REST API",
+		Long: "Starts the long-running service. It holds the one connection to the printer and serves the REST API over\n" +
+			"HTTP. It is status-only: it reads from the printer and never controls it, unless actuation.enable is set. Then\n" +
+			"the print queue does, and starts only what a person confirmed. Clients (replicator wait, status) reach it\n" +
+			"at its bind address.\n\n" +
+			"Every flag is a default: the config file and the environment override it.",
+		Args: exit.NoArgs,
+		RunE: run,
+	}
+	cmd.Flags().String("bind", config.DefaultBind, "bind address; loopback by default, an address of a private network for clients on other machines (the API has no authentication)")
+	cmd.Flags().Int("port", config.DefaultPort, "listen port")
+	cmd.Flags().String("host", "", "printer address, host or host:port (default: the only CC2 in ElegooSlicer's printer list)")
+	cmd.Flags().String("printer-list", "", "path of ElegooSlicer's printer_list.json (default: ElegooSlicer's own)")
+	cmd.Flags().String("log-level", "info", "debug, info, warn or error")
+	cmd.Flags().Int("shutdown-timeout", 60, "shutdown timeout in seconds")
+	cmd.Flags().String("db", "", "database: the path of a SQLite file, or a postgres:// DSN (default: replicator.db in the state directory)")
+	return cmd
+}
+
+func run(cmd *cobra.Command, _ []string) error {
+	// Resolve flags: koanf (file/env) takes precedence.
+	flags := cmd.Flags()
+	logLevel, _ := flags.GetString("log-level")
+
+	// Initialise structured JSON logging.
+	log, err := config.NewLogger(os.Stdout, config.FormatJSON, logLevel)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(log)
+
+	// Get version from the root command.
+	version := "dev"
+	if root := cmd.Root(); root != nil {
+		version = root.Version
+	}
+
+	spools, err := config.Spools()
+	if err != nil {
+		return err
+	}
+	lifetime, err := config.Lifetime()
+	if err != nil {
+		return err
+	}
+	statusMaxAge, err := config.StatusMaxAge()
+	if err != nil {
+		return err
+	}
+	artifacts, err := config.Artifacts()
+	if err != nil {
+		return err
+	}
+	actuation, err := config.Actuation()
+	if err != nil {
+		return err
+	}
+	oidc, err := config.OIDC()
+	if err != nil {
+		return err
+	}
+	notify, err := config.Sharkfin()
+	if err != nil {
+		return err
+	}
+	notifiers, err := openNotifiers(notify, log)
+	if err != nil {
+		return err
+	}
+	dsn := config.String(flags, "db")
+	if dsn == "" {
+		dsn = config.DefaultDSN()
+	}
+
+	// Graceful shutdown on SIGINT/SIGTERM.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return RunServer(ctx, ServerConfig{
+		Bind:            config.String(flags, "bind"),
+		Port:            config.Int(flags, "port"),
+		ShutdownTimeout: time.Duration(config.Int(flags, "shutdown-timeout")) * time.Second,
+		Version:         version,
+		Host:            config.String(flags, "host"),
+		PrinterHTTPPort: config.K.Int(config.KeyHTTPPort),
+		AccessCode:      config.AccessCode(),
+		PrinterList:     config.String(flags, "printer-list"),
+		PrinterID:       config.PrinterID(),
+		StatePrinterID:  config.StatePrinterID,
+		PrinterName:     config.PrinterName(),
+		PrinterSerial:   config.PrinterSerial(),
+		FakePrinters:    config.FakePrinters(),
+		StatusMaxAge:    statusMaxAge,
+		OperatorToken:   config.OperatorToken(),
+		StatusReaders:   config.StatusReaders(),
+		DSN:             dsn,
+		Spools:          spools,
+		Lifetime:        lifetime,
+		Artifacts:       artifacts,
+		QueueClients:    config.QueueClients(),
+		Actuation:       actuation,
+		SpoolDir:        filepath.Join(config.StatePath(), "spool"),
+		OIDC:            oidc,
+
+		Notifier:            notifiers.events,
+		MilestoneNotifier:   notifiers.milestones,
+		MaintenanceNotifier: notifiers.maintenance,
+
+		UI:     web.Files(),
+		Logger: log,
+	})
+}
+
+// ServerConfig holds configuration for RunServer.
+type ServerConfig struct {
+	Bind            string
+	Port            int
+	ShutdownTimeout time.Duration
+	Version         string
+
+	// Host is the printer address (host or host:port). Empty: the only
+	// Centauri Carbon 2 in ElegooSlicer's printer list.
+	Host string
+	// PrinterHTTPPort is the port of the printer's HTTP service (downloads).
+	// 0: the standard one.
+	PrinterHTTPPort int
+	// AccessCode is the printer's access code. Empty: the one in
+	// ElegooSlicer's printer list. It is never logged.
+	AccessCode config.Secret
+	// PrinterList is the path of ElegooSlicer's printer_list.json. Empty:
+	// ElegooSlicer's own location.
+	PrinterList string
+
+	// PrinterID and PrinterName are what clients see the printer under. The
+	// database keeps the ID from the first start on, and the daemon does not
+	// start with another one. Empty: the ID in the database, and no name.
+	PrinterID, PrinterName string
+	// StatePrinterID gives the ID an earlier version kept in a file, "" if
+	// none. It is asked only while the database has no ID and PrinterID is
+	// empty. Without it, or where it gives "", a new one is made; an ID that is
+	// not valid stops the start.
+	StatePrinterID func() (string, error)
+	// PrinterSerial is the printer's serial number. Empty: the one in
+	// ElegooSlicer's printer list, else the one the printer's HTTP service
+	// reports. It is never logged.
+	PrinterSerial config.Secret
+	// FakePrinters are the IDs of simulated printers to serve beside it.
+	FakePrinters []string
+	// StatusMaxAge is how old a status may be and still be fresh. 0:
+	// service.DefaultStatusMaxAge.
+	StatusMaxAge time.Duration
+	// OperatorToken and StatusReaders are callers, as are the clients of
+	// Artifacts, QueueClients and OIDC. Without any, every request is the
+	// operator's.
+	OperatorToken config.Secret
+	StatusReaders []config.StatusReader
+
+	// Notifier, if set, delivers the notifications. MilestoneNotifier and
+	// MaintenanceNotifier, if set too, deliver those of the lifetime milestones
+	// and of the maintenance reminder in its place.
+	Notifier                               domain.Notifier
+	MilestoneNotifier, MaintenanceNotifier domain.Notifier
+
+	// DSN is the database: the path of a SQLite file, or a PostgreSQL DSN.
+	// Empty: an in-memory SQLite database, which a restart loses (tests).
+	DSN string
+	// Spools configures the spool tracking and the jam fallback's report. The
+	// jam fallback itself never runs, also where it is enabled here.
+	Spools config.SpoolSettings
+	// Lifetime configures the lifetime counter's milestones.
+	Lifetime config.LifetimeSettings
+
+	// Artifacts configures the stored files. Without a directory there are
+	// none, and no routes for them (tests).
+	Artifacts config.ArtifactSettings
+
+	// QueueClients are the callers that may use the print queues, which there
+	// are only beside the stored files.
+	QueueClients []config.QueueClient
+	// Actuation lets the print queue move the live printer. Without it the
+	// daemon only reads from it.
+	Actuation bool
+	// SpoolDir keeps a file on its way to the printer. Empty: the system's
+	// temporary directory.
+	SpoolDir string
+
+	// OIDC is the issuer whose signed tokens are accepted, and what its callers
+	// may do. Only a person with such a token can do what only a person may.
+	OIDC config.OIDCSettings
+
+	// UI is the files of the web UI. Nil: the daemon serves none, and says so
+	// in GET /ui/health.
+	UI fs.FS
+
+	// Logger defaults to discard.
+	Logger *slog.Logger
+
+	// The rest is for tests.
+
+	// Listener, if set, is served instead of listening on Bind:Port.
+	Listener net.Listener
+	// ReadTimeout and WriteTimeout override the server's (15 s each).
+	ReadTimeout, WriteTimeout time.Duration
+	// PrinterOptions adjusts the dial options (ports, timeouts).
+	PrinterOptions func(*printer.Options)
+	// Watch overrides the reconnect backoff.
+	Watch service.WatchConfig
+	// Notify overrides the notifier's retry timing.
+	Notify service.NotifyConfig
+	// LifetimeSync and LifetimeEndDelays override when the lifetime counter
+	// reads the history.
+	LifetimeSync      time.Duration
+	LifetimeEndDelays []time.Duration
+}
+
+// notifiers are the notifiers of a configuration, all nil without one.
+type notifiers struct{ events, milestones, maintenance domain.Notifier }
+
+// openNotifiers makes the Sharkfin notifier, and one more for each kind of
+// notification with a channel of its own.
+func openNotifiers(cfg config.SharkfinSettings, log *slog.Logger) (notifiers, error) {
+	var out notifiers
+	if !cfg.Enabled() {
+		return out, nil
+	}
+	for _, c := range []struct {
+		channel string
+		into    *domain.Notifier
+	}{
+		{cfg.Channel, &out.events},
+		{cfg.MilestoneChannel, &out.milestones},
+		{cfg.MaintenanceChannel, &out.maintenance},
+	} {
+		if c.channel == "" {
+			continue
+		}
+		n, err := sharkfin.New(sharkfin.Config{
+			URL: cfg.URL, Channel: c.channel, Token: cfg.Token.Reveal(), ScopeURL: cfg.ScopeURL,
+			CACert: cfg.CACert, ClientCert: cfg.ClientCert, ClientKey: cfg.ClientKey,
+		})
+		if err != nil {
+			return notifiers{}, fmt.Errorf("the notifications (sharkfin.*): %w", err)
+		}
+		*c.into = n
+	}
+	if cfg.Token.Set() && cfg.Plaintext() {
+		log.Warn("sharkfin.url is not https: the token crosses the network unencrypted")
+	}
+	return out, nil
+}
+
+// health is the daemon's health: every part must answer.
+type health []domain.HealthChecker
+
+func (h health) Ping(ctx context.Context) error {
+	for _, c := range h {
+		if err := c.Ping(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readOnlyTimelapser is the printer for the timelapse export, without what
+// has the printer build a video: that is a command, and is denied here.
+type readOnlyTimelapser struct{ domain.PrinterReader }
+
+func (readOnlyTimelapser) GenerateTimelapse(context.Context, string) (string, error) {
+	return "", domain.ErrControlDenied
+}
+
+// resolvePrinter returns the ID of the daemon's own printer, which the
+// database keeps (domain.PrinterIdentityStore). The IDs in cfg are checked
+// first: what is stored here stays.
+func resolvePrinter(ctx context.Context, store domain.PrinterIdentityStore, cfg ServerConfig, log *slog.Logger) (string, error) {
+	taken := map[string]bool{}
+	for _, id := range cfg.FakePrinters {
+		if err := domain.CheckPrinterID(id); err != nil {
+			return "", err
+		}
+		if taken[id] || id == cfg.PrinterID {
+			return "", domain.Invalidf("printer ID %q is given twice", id)
+		}
+		taken[id] = true
+	}
+	p, err := store.ResolvePrimaryPrinter(ctx, domain.PrinterIdentityRequest{
+		PrinterID: cfg.PrinterID, DisplayName: cfg.PrinterName, Driver: domain.DriverElegooCC2,
+		Candidate: func() (string, error) {
+			if cfg.StatePrinterID == nil {
+				return config.NewPrinterID(), nil
+			}
+			id, err := cfg.StatePrinterID()
+			switch {
+			case err != nil:
+				return "", err
+			case id == "":
+				return config.NewPrinterID(), nil
+			case taken[id]:
+				return "", domain.Invalidf("printer ID %q is given twice", id)
+			}
+			if err := domain.CheckPrinterID(id); err != nil {
+				return "", fmt.Errorf("the printer-id file an earlier version kept (correct it, or set printer.id): %w", err)
+			}
+			return id, nil
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	// The ID the database already had is known only now.
+	if taken[p.ID] {
+		return "", domain.Invalidf("printer ID %q is given twice: it is the daemon's own printer in the database", p.ID)
+	}
+	log.Info("printer identity", "printer_id", p.ID, "new", p.New, "adopted_records", p.Adopted)
+	return p.ID, nil
+}
+
+// openArtifacts opens the storage of the files and cleans up after an earlier
+// run. Without a directory in the configuration all it returns is nil.
+func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store domain.ArtifactStore, access *service.AccessControl, log *slog.Logger) (*service.ArtifactService, *artifactfs.Storage, error) {
+	if cfg.Dir == "" {
+		return nil, nil, nil
+	}
+	storage, err := artifactfs.Open(artifactfs.Config{Dir: cfg.Dir, Records: store, Path: httpapi.ObjectsPath, BaseURL: cfg.URL})
+	if err != nil {
+		return nil, nil, err
+	}
+	artifacts := service.NewArtifactService(service.ArtifactConfig{
+		Store: store, Storage: storage, Auth: access, NewID: config.NewArtifactID, Logger: log,
+		MaxBytes: cfg.MaxBytes, Limits: cfg.Limits, LinkTTL: cfg.LinkTTL,
+	})
+	if err := artifacts.Recover(ctx); err != nil {
+		log.Warn("cleaning up the stored files failed, to be tried again", "error", err)
+	}
+	return artifacts, storage, nil
+}
+
+// openQueue opens the print queues of all printers, and makes them safe after
+// an earlier run. driver moves the daemon's own printer; nil, as it is unless
+// actuation.enable is set: nothing here can start, control or stop a print, so
+// the printer is never ready, and an emergency stop is answered with 503. The
+// simulated printers never get one.
+func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver domain.QueueDriver, store domain.Store, access *service.AccessControl, artifacts *service.ArtifactService, objects domain.ArtifactObjectReader, log *slog.Logger) (*service.QueueService, error) {
+	queue := service.NewQueueService(service.QueueConfig{
+		Store: store, Auth: access, Artifacts: artifacts, Records: store, Objects: objects,
+		NewJobID: config.NewJobID, NewAttemptID: config.NewAttemptID, MaxAge: cfg.StatusMaxAge, Logger: log,
+	})
+	err := queue.Register(ctx, domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: domain.DriverElegooCC2}, driver)
+	for _, id := range cfg.FakePrinters {
+		err = errors.Join(err, queue.Register(ctx, domain.PrinterInfo{ID: id, DisplayName: "Simulated printer", Driver: domain.DriverFake}, nil))
+	}
+	if err == nil {
+		err = queue.Recover(ctx)
+	}
+	return queue, err
+}
+
+// addOIDC has the signed tokens of the configured issuer accepted, if there is
+// one. It does not ask the issuer for anything yet, so the daemon starts without
+// it.
+func addOIDC(access *service.AccessControl, cfg config.OIDCSettings, log *slog.Logger) error {
+	if !cfg.Enabled() {
+		return nil
+	}
+	verifier, err := oidcauth.New(oidcauth.Config{Issuer: cfg.Issuer, JWKSURL: cfg.JWKSURL, Audience: cfg.Audience, Logger: log})
+	if err != nil {
+		return err
+	}
+	grants := make([]service.OIDCGrant, 0, len(cfg.Grants))
+	for _, g := range cfg.Grants {
+		grants = append(grants, service.OIDCGrant{Subject: g.Subject, Printers: g.Printers, Permissions: g.Permissions})
+	}
+	if err := access.AddOIDC(verifier, grants...); err != nil {
+		return err
+	}
+	if cfg.Audience == "" {
+		log.Warn("auth.oidc.audience is not set: a token the issuer made for any other service is accepted too")
+	}
+	if verifier.Plaintext() {
+		log.Warn("the keys of auth.oidc.issuer are fetched without TLS: whoever can change them on the way can sign in as anybody")
+	}
+	return nil
+}
+
+// RunServer starts the daemon with the given configuration and blocks until
+// the context is cancelled or a fatal error occurs. Exported so tests can
+// call it with a cancellable context.
+func RunServer(ctx context.Context, cfg ServerConfig) error {
+	log := cfg.Logger
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	readers := make([]service.StatusReader, 0, len(cfg.StatusReaders))
+	for _, r := range cfg.StatusReaders {
+		readers = append(readers, service.StatusReader{Name: r.Name, Token: r.Token.Reveal(), Printers: r.Printers})
+	}
+	clients := make([]service.ArtifactClient, 0, len(cfg.Artifacts.Clients))
+	for _, c := range cfg.Artifacts.Clients {
+		clients = append(clients, service.ArtifactClient{Name: c.Name, Token: c.Token.Reveal(), Permissions: c.Permissions, Printers: c.Printers})
+	}
+	access, err := service.NewAccessControl(cfg.OperatorToken.Reveal(), readers, clients...)
+	if err != nil {
+		return fmt.Errorf("the tokens (operator.token, status.readers, artifact.clients): %w", err)
+	}
+	for _, c := range cfg.QueueClients {
+		if err := access.AddQueueClients(service.QueueClient{Name: c.Name, Token: c.Token.Reveal(), Permissions: c.Permissions, Printers: c.Printers}); err != nil {
+			return fmt.Errorf("the tokens (queue.clients): %w", err)
+		}
+	}
+	if err := addOIDC(access, cfg.OIDC, log); err != nil {
+		return fmt.Errorf("the sign-in (auth.oidc.*): %w", err)
+	}
+	maxAge := cfg.StatusMaxAge
+	if maxAge == 0 {
+		maxAge = service.DefaultStatusMaxAge
+	}
+	printers := service.NewPrinterRegistry(access, maxAge)
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("host name: %w", err)
+	}
+
+	// The store: SQLite or PostgreSQL by the DSN. It is closed last, after
+	// everything that writes to it has stopped.
+	store, err := db.Open(cfg.DSN)
+	if err != nil {
+		return fmt.Errorf("open the database (db, REPLICATOR_DB): %w", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	// Which printer the records belong to, before anything reads or writes
+	// them.
+	primary, err := resolvePrinter(ctx, store, cfg, log)
+	if err != nil {
+		return fmt.Errorf("the printers (printer.id, fake.printers): %w", err)
+	}
+
+	// The stored files. They have nothing to do with the printer: the service
+	// gets no port to it.
+	artifacts, objects, err := openArtifacts(ctx, cfg.Artifacts, store, access, log)
+	if err != nil {
+		return fmt.Errorf("the stored files (artifact.dir, artifact.url): %w", err)
+	}
+	// The printer list ElegooSlicer keeps, if this host has one: a fallback
+	// for the printer's address, access code and serial number. The daemon
+	// itself never runs the slicer.
+	list := elegooslicer.NewPrinterList(cfg.PrinterList)
+
+	// The printer: one connection, shared by everything the daemon serves.
+	// Which printer is worked out before every dial, so a printer added in
+	// the slicer or an access code changed there is picked up.
+	link := printer.NewLink(func(ctx context.Context) (printer.Options, error) {
+		ep, err := service.ResolvePrinter(ctx, list, service.PrinterSettings{
+			Address: cfg.Host, AccessCode: cfg.AccessCode.Reveal(), SerialNumber: cfg.PrinterSerial.Reveal(),
+		})
+		if err != nil {
+			return printer.Options{}, err
+		}
+		opts := printer.OptionsFor(ep)
+		opts.Logger = log
+		opts.ClientID = printer.DaemonClientID(hostname)
+		opts.HTTPPort = cfg.PrinterHTTPPort
+		if cfg.PrinterOptions != nil {
+			cfg.PrinterOptions(&opts)
+		}
+		return opts, nil
+	}, 0)
+
+	// The print queues. Only they can get to move the printer, and only where
+	// the configuration says so.
+	var jobs *service.QueueService
+	var mover *printer.QueueDriver
+	if artifacts != nil {
+		var driver domain.QueueDriver // a nil *printer.QueueDriver in it would not be nil
+		if cfg.Actuation {
+			spool := localfs.Spool{Dir: cfg.SpoolDir}
+			if err := spool.Clean(); err != nil {
+				log.Warn("removing the uploads an earlier run left failed", "error", err)
+			}
+			mover = printer.NewQueueDriver(link, spool, log)
+			driver = mover
+			log.Warn("actuation.enable is set: the print queue can move the printer", "printer_id", primary)
+		}
+		if jobs, err = openQueue(ctx, cfg, primary, driver, store, access, artifacts, objects, log); err != nil {
+			return fmt.Errorf("the print queues: %w", err)
+		}
+	}
+
+	// Everything but the queue, the health check and the status stream gets the printer
+	// as a reader: none of it can command the printer.
+	var p domain.PrinterReader = link
+
+	// The notifier, where there is one. It has its own lifetime: it is
+	// closed during shutdown, after the status stream has stopped. A kind of
+	// notification with a notifier of its own has its own queue too, so one
+	// channel that cannot be posted to does not hold up the others.
+	var observers []service.StatusObserver
+	var queues []*service.NotifyService
+	queue := func(n domain.Notifier) *service.NotifyService {
+		ncfg := cfg.Notify
+		ncfg.Notifier, ncfg.Logger = n, log
+		q := service.NewNotifyService(ctx, ncfg)
+		queues = append(queues, q)
+		return q
+	}
+	closeNotifiers := func() {
+		var wg sync.WaitGroup
+		for _, q := range queues {
+			wg.Go(q.Close)
+		}
+		wg.Wait()
+	}
+	// Without a notifier announce stays nil: the services then record that a
+	// milestone or a reminder was not notified.
+	var announce, announceMilestone, announceMaintenance func(domain.Notification)
+	if cfg.Notifier != nil {
+		events := queue(cfg.Notifier)
+		observers = append(observers, events)
+		announce, announceMilestone, announceMaintenance = events.Send, events.Send, events.Send
+		if cfg.MilestoneNotifier != nil {
+			announceMilestone = queue(cfg.MilestoneNotifier).Send
+		}
+		if cfg.MaintenanceNotifier != nil {
+			announceMaintenance = queue(cfg.MaintenanceNotifier).Send
+		}
+	}
+
+	// The spool tracking follows the status stream on a worker of its own,
+	// with a context of its own: shutdown stops it before the printer
+	// connection goes.
+	spools := service.NewSpoolService(service.SpoolConfig{
+		Store: store, PrinterID: primary, Canvas: p, Files: p, Announce: announce, Logger: log,
+		DefaultCapacityG: cfg.Spools.DefaultCapacityG, SlotCapacityG: cfg.Spools.SlotCapacityG,
+	})
+	// The jam fallback only reports: it is no observer of the status stream
+	// and holds no port to the printer, so it can never load filament or
+	// resume a print.
+	jamFallback := service.NewJamFallbackReport(store, primary, spools, cfg.Spools.JamFallbackMarginPct, cfg.Spools.JamFallbackExceptions)
+	if cfg.Spools.JamFallbackEnabled {
+		log.Warn("jam.fallback.enable is ignored: the daemon is status-only and does not control the printer")
+	}
+	if err := jamFallback.Recover(ctx); err != nil {
+		log.Warn("closing the jam fallback an earlier run left open failed", "error", err)
+	}
+	// The lifetime print time: a baseline read off the printer's screen plus
+	// the jobs of the history that ended after it.
+	lifetime := service.NewLifetimeService(service.LifetimeConfig{
+		Store: store, PrinterID: primary, History: p, Announce: announceMilestone, Logger: log,
+		MilestoneStepH: cfg.Lifetime.MilestoneStepH,
+		SyncInterval:   cfg.LifetimeSync, EndDelays: cfg.LifetimeEndDelays,
+	})
+	// The maintenance reminder follows the lifetime counter's live figure.
+	maintenance := service.NewMaintenanceService(service.MaintenanceConfig{
+		Store: store, PrinterID: primary, Lifetime: lifetime, Announce: announceMaintenance, Logger: log,
+	})
+	lifetime.Follow(maintenance.Check)
+	observers = append(observers, spools, lifetime)
+	spoolCtx, spoolCancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer spoolCancel()
+	spoolsDone := make(chan struct{})
+	go func() {
+		defer close(spoolsDone)
+		var wg sync.WaitGroup
+		wg.Go(func() { lifetime.Run(spoolCtx) })
+		if artifacts != nil {
+			wg.Go(func() { artifacts.Run(spoolCtx) })
+			wg.Go(func() { jobs.Run(spoolCtx) })
+		}
+		spools.Run(spoolCtx)
+		wg.Wait()
+	}()
+
+	feed := service.NewStatusFeed(observers...)
+
+	// The printers by ID. Each is followed through its read-only status port.
+	// A quiet printer is read again well before its status gets too old.
+	refresh := max(maxAge/3, time.Second)
+	status := printer.NewStatusAdapter(link, refresh)
+	addErr := printers.Add(domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: status.Driver()}, feed)
+	follow := []service.WatchConfig{cfg.Watch}
+	follow[0].Stream, follow[0].Observer, follow[0].OnStatus, follow[0].OnLink, follow[0].Logger = status, feed, feed.ObserveFrom, feed.SetLink, log
+	if mover != nil {
+		follow[0].OnStatus = func(gen uint64, st *domain.Status) {
+			feed.ObserveFrom(gen, st)
+			jobs.ObserveFrom(primary, gen, st)
+		}
+		follow[0].OnLink = func(s domain.LinkState) {
+			feed.SetLink(s)
+			mover.SetLink(s)
+			jobs.SetLink(primary, s)
+		}
+	}
+	for _, id := range cfg.FakePrinters {
+		sim, simFeed := fakeprinter.Simulated{Interval: refresh}, service.NewStatusFeed()
+		addErr = errors.Join(addErr, printers.Add(domain.PrinterInfo{ID: id, DisplayName: "Simulated printer", Driver: sim.Driver()}, simFeed))
+		follow = append(follow, service.WatchConfig{Stream: sim, Observer: simFeed, OnStatus: simFeed.ObserveFrom, OnLink: simFeed.SetLink, Logger: log})
+	}
+	if addErr != nil {
+		spoolCancel()
+		<-spoolsDone
+		return fmt.Errorf("the printers (printer.id, fake.printers): %w", addErr)
+	}
+
+	// Create a separate context for the status stream. Shutdown cancels it
+	// after the HTTP connections drain, so a call in flight still has its
+	// printer connection.
+	watchCtx, watchCancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer watchCancel()
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		var wg sync.WaitGroup
+		for _, w := range follow {
+			wg.Go(func() { service.NewWatcher(w).Run(watchCtx) })
+		}
+		wg.Wait()
+	}()
+
+	timelapses := service.NewTimelapseService(service.TimelapseConfig{Printer: readOnlyTimelapser{p}, Logger: log})
+
+	// Build the HTTP mux.
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", httpapi.HandleHealth(health{link, store}))
+	ui := httpapi.NewUI(cfg.UI)
+	mux.HandleFunc("GET /ui/health", httpapi.HandleManifest(cfg.Version, store, ui))
+	api := httpapi.Config{
+		Version: cfg.Version, Printers: printers, PrinterID: primary, Feed: feed, Status: p, Canvas: p, Files: p, Notifier: cfg.Notifier != nil,
+		Spools: spools, JamFallback: jamFallback, Timelapses: timelapses, Lifetime: lifetime, Maintenance: maintenance,
+		Versions: service.NewDaemonVersionService(service.DaemonVersionsConfig{
+			Build: config.Build(cfg.Version), Link: feed, Printer: p,
+		}),
+	}
+	if artifacts != nil {
+		api.Artifacts, api.Queue = artifacts, jobs
+	}
+	httpapi.Register(mux, api)
+	// A timelapse download streams and can take minutes: no deadlines.
+	mux.Handle("GET /v1/timelapses/{task_id}/video", httpapi.Unbounded(httpapi.HandleTimelapseVideo(timelapses)))
+
+	// Apply middleware stack. Without tokens the API has no authentication: a
+	// loopback listener only answers requests that were meant for loopback,
+	// and a wider one is for a private network whose hosts are all trusted.
+	handler := httpapi.WithAccess(access, mux)
+	if objects != nil {
+		handler = httpapi.WithObjects(objects, handler)
+	}
+	// The UI's own files are open, and come before the check of the caller.
+	handler = ui.Serve(handler)
+	if httpapi.IsLoopbackBind(cfg.Bind) {
+		handler = httpapi.WithLoopbackGuard(handler)
+	} else if !access.TokensRequired() {
+		log.Warn("listening beyond loopback: the API has no authentication, so every host that can reach this address can read the printer's status and change the daemon's records; keep it on a private network", "bind", cfg.Bind)
+	}
+	handler = httpapi.WithMiddleware(handler)
+
+	ln := cfg.Listener
+	if ln == nil {
+		addr := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
+		if ln, err = (&net.ListenConfig{}).Listen(ctx, "tcp", addr); err != nil {
+			spoolCancel()
+			<-spoolsDone
+			watchCancel()
+			<-watchDone
+			closeNotifiers()
+			return fmt.Errorf("listen on %s: %w", addr, err)
+		}
+	}
+	readTimeout, writeTimeout := cfg.ReadTimeout, cfg.WriteTimeout
+	if readTimeout == 0 {
+		readTimeout = 15 * time.Second
+	}
+	if writeTimeout == 0 {
+		writeTimeout = 15 * time.Second
+	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("server starting", "addr", ln.Addr().String(), "version", cfg.Version,
+			"printer", cfg.Host, "notifier", cfg.Notifier != nil,
+			"db", config.RedactedDSN(cfg.DSN), "lifetime_milestone_step_h", cfg.Lifetime.MilestoneStepH)
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	var serveErr error
+	select {
+	case <-ctx.Done():
+		log.Info("shutdown signal received")
+	case err := <-errCh:
+		serveErr = fmt.Errorf("server error: %w", err)
+	}
+
+	shutdownTimeout := cfg.ShutdownTimeout
+	if shutdownTimeout == 0 {
+		shutdownTimeout = 60 * time.Second
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer shutdownCancel()
+
+	// 1. Drain HTTP connections -- reject new requests, let in-flight
+	//    handlers finish. The status long polls are released at once.
+	feed.Close()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Error("http shutdown", "error", err)
+	}
+
+	// 2. Stop the spool tracking and the lifetime counter.
+	spoolCancel()
+	select {
+	case <-spoolsDone:
+	case <-shutdownCtx.Done():
+		log.Warn("shutdown timeout waiting for the spool tracking")
+	}
+
+	// 3. Cancel the status stream -- the watcher stops and the printer
+	//    connection is closed.
+	watchCancel()
+	select {
+	case <-watchDone:
+		log.Info("printer connection closed")
+	case <-shutdownCtx.Done():
+		log.Warn("shutdown timeout waiting for the printer connection")
+	}
+
+	// 4. Stop the notifier -- no status reaches it any more; it flushes
+	//    what is queued, for up to 5 s. The store is closed after it, by
+	//    the defer.
+	if cfg.Notifier != nil {
+		closeNotifiers()
+		log.Info("notifier stopped")
+	}
+	log.Info("daemon stopped")
+	return serveErr
+}
