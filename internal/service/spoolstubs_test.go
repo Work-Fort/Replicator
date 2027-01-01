@@ -26,6 +26,7 @@ func checkTestPrinter(id string) error {
 
 // memStore is a stub of the storage ports: everything in maps.
 type memStore struct {
+	ledger      float64 // the filament of all prints
 	mu          sync.Mutex
 	spools      map[[2]int]domain.SpoolUsage
 	tally       *domain.PrintTally
@@ -108,6 +109,8 @@ func (m *memStore) SavePrintTally(_ context.Context, printerID string, p *domain
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.ledger += p.AddedG
+	p.AddedG = 0
 	c := *p
 	m.tally = &c
 	return nil

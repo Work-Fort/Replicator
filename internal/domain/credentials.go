@@ -10,11 +10,13 @@ import (
 // person and kept encrypted (workfort.replicator.v1, credentials.proto). It is
 // write-only: nothing gives it to a caller.
 
-// PermPrinterConfigure is to change the access code of a printer. No other
-// permission includes it, and only a person who is there in person can use it.
+// PermPrinterConfigure is to change the access code of a printer, and to record
+// that its maintenance was done. No other permission includes it, and only a person
+// who is there in person can use it.
 const PermPrinterConfigure = "printer:configure"
 
-// PrinterConfigureAuthorizer decides who may change a printer's access code.
+// PrinterConfigureAuthorizer decides who may change a printer's access code and
+// record its maintenance.
 type PrinterConfigureAuthorizer interface {
 	// MayConfigurePrinter is only ever true for an InteractiveHuman.
 	MayConfigurePrinter(ctx context.Context, c Caller, printerID string) bool

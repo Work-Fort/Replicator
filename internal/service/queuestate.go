@@ -50,6 +50,8 @@ type queuePrinter struct {
 	observed bool // obs is of this connection
 	obsAt    time.Time
 	obsSeq   uint64
+	// run is what the printer last reported of the print it runs or ran.
+	run printSeen
 	// base is the last observation that was not of the driver's own upload.
 	base domain.DriverObservation
 	// changes counts everything that can end a pause, and breaks everything that
@@ -67,6 +69,108 @@ type queuePrinter struct {
 	dispatch       *dispatch
 	pending        []queueEvent
 	changed        chan struct{} // closed, and replaced, on every change
+}
+
+// printSeen is what a printer reported of one print.
+type printSeen struct {
+	attemptID, uuid string
+	// layer is the highest one, 0 where none was reported.
+	layer int
+	// elapsed is the printer's own time of the print, 0 where it gave none.
+	elapsed time.Duration
+	// running is when it was last seen to run, over the first observation after that,
+	// and now the last one. Over is zero while it runs. What a printer shows in
+	// between, a stopped print say, does not always tell the queue that it ended.
+	running, over, now time.Time
+}
+
+// see takes one more observation into what is known of the print.
+func (s *printSeen) see(o domain.DriverObservation, progress *domain.PrintProgress, now time.Time) {
+	s.now = now
+	defer func() {
+		switch {
+		case o.Running() || o.Condition == domain.ConditionStopping:
+			s.running, s.over = now, time.Time{}
+		case s.over.IsZero() && !s.running.IsZero():
+			s.over = now
+		}
+	}()
+	if o.AttemptID != s.attemptID || o.PrinterJobUUID != s.uuid {
+		if !o.Running() && o.AttemptID == "" && o.PrinterJobUUID == "" {
+			return // at rest, without a word on the last print
+		}
+		*s = printSeen{attemptID: o.AttemptID, uuid: o.PrinterJobUUID, now: now}
+	}
+	if progress == nil {
+		return
+	}
+	if progress.CurrentLayer != nil {
+		s.layer = max(s.layer, int(*progress.CurrentLayer))
+	}
+	if progress.ElapsedS != nil {
+		s.elapsed = max(s.elapsed, time.Duration(*progress.ElapsedS)*time.Second)
+	}
+}
+
+// of is what was seen where it was of j, else only when.
+func (s printSeen) of(j *domain.PrintJob) printSeen {
+	if s.attemptID != "" && s.attemptID == j.AttemptID || s.uuid != "" && s.uuid == j.PrinterJobUUID || s.attemptID == "" && s.uuid == "" {
+		return s
+	}
+	return printSeen{now: s.now}
+}
+
+// track records when j's print began and ended, as far as that is known. before
+// is j's state before the change, and seen is what the printer reported, the zero
+// value where it was not a report that changed it. gap is how long the printer may
+// be silent without it being unknown when a print ended.
+func track(before domain.JobState, j *domain.PrintJob, seen printSeen, now time.Time, gap time.Duration) {
+	on := func(s domain.JobStatus) bool { return s == domain.JobPrinting || s == domain.JobPaused }
+	reported := !seen.now.IsZero()
+	seen = seen.of(j)
+	// begin is for a print whose start was not seen to be accepted.
+	begin := func(until time.Time) {
+		switch {
+		case !j.StartedAt.IsZero() || before.Status != domain.JobDispatching && before.Status != domain.JobDispatchUnknown:
+			// It is known, or is a print of before this was recorded.
+		case before.Status == domain.JobDispatching:
+			j.StartedAt = now
+		case seen.elapsed > 0:
+			j.StartedAt = until.Add(-seen.elapsed)
+		default:
+			j.StartedAt = before.UpdatedAt // when it became unknown whether it began
+		}
+		j.StartedAt = j.StartedAt.UTC().Truncate(time.Microsecond)
+	}
+	standing := j.Status == domain.JobDispatchUnknown && (j.FenceReason == fenceIdle || j.FenceReason == fenceIdleNoID)
+	switch {
+	case on(j.Status):
+		begin(now)
+		j.EndedAt = time.Time{}
+	case reported && (j.Status.Ended() || standing) && before.Status != j.Status && j.EndedAt.IsZero():
+		if !standing {
+			begin(seen.now)
+		}
+		if j.StartedAt.IsZero() {
+			return
+		}
+		j.LastLayer = seen.layer
+		switch {
+		case !seen.over.IsZero() && seen.over.Sub(seen.running) <= gap:
+			j.EndedAt = seen.over
+		case seen.elapsed > 0:
+			// Nobody watched the end. The printer says how long it took.
+			if j.EndedAt = j.StartedAt.Add(seen.elapsed); j.EndedAt.After(seen.now) {
+				j.EndedAt = seen.now
+			}
+		}
+		if !j.EndedAt.IsZero() {
+			if j.EndedAt.Before(j.StartedAt) {
+				j.EndedAt = j.StartedAt
+			}
+			j.EndedAt = j.EndedAt.UTC().Truncate(time.Microsecond)
+		}
+	}
 }
 
 type liveChallenge struct {
@@ -95,6 +199,7 @@ type queueEvent struct {
 	link  uint64                   // eventUp
 	sent  bool                     // eventDown: a start had been sent
 	obs   domain.DriverObservation // eventObserved
+	seen  printSeen                // eventObserved
 	actor domain.Actor             // eventStop
 	// eventEndChallenge
 	digest string
@@ -237,7 +342,7 @@ func (q *QueueService) ObserveFrom(printerID string, link uint64, st *domain.Sta
 	if p == nil || p.driver == nil || st == nil {
 		return
 	}
-	o := p.driver.Observe(st)
+	o, progress := p.driver.Observe(st), domain.TelemetryOf(st).Progress
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.up || link != p.link {
@@ -247,6 +352,7 @@ func (q *QueueService) ObserveFrom(printerID string, link uint64, st *domain.Sta
 	news := first || !o.Same(p.obs)
 	p.obs, p.obsAt, p.observed = o, q.cfg.Now(), true
 	p.obsSeq++
+	p.run.see(o, progress, p.obsAt)
 	if own := o.OwnUpload && p.dispatch != nil && !p.dispatch.sent; !own {
 		if first || !o.Same(p.base) {
 			p.changes++
@@ -262,7 +368,7 @@ func (q *QueueService) ObserveFrom(printerID string, link uint64, st *domain.Sta
 	}
 	if news || p.again {
 		p.again = false
-		p.add(queueEvent{kind: eventObserved, obs: o})
+		p.add(queueEvent{kind: eventObserved, obs: o, seen: p.run})
 	}
 	p.notify()
 }
@@ -418,6 +524,8 @@ type change struct {
 	// job, or the printer, is audited also when its status does not change.
 	job     string
 	printer bool
+	// seen is what the printer reported, where that is the change.
+	seen printSeen
 }
 
 // update changes the stored queue. It keeps the invariants that every change
@@ -464,6 +572,9 @@ func (q *QueueService) update(ctx context.Context, p *queuePrinter, c change, f 
 		now := q.cfg.Now().UTC().Truncate(time.Microsecond)
 		for _, j := range tx.Jobs {
 			before, known := was[j.ID]
+			if known {
+				track(before, j, c.seen, now, 2*q.cfg.MaxAge)
+			}
 			if known && before == j.JobState && j.ID != c.job {
 				continue
 			}
@@ -603,7 +714,7 @@ func (q *QueueService) apply(ctx context.Context, p *queuePrinter, e queueEvent)
 		})
 
 	case eventObserved:
-		return q.applyObserved(ctx, p, e.obs)
+		return q.applyObserved(ctx, p, e.obs, e.seen)
 
 	case eventOrphan:
 		c.action = "start_interrupted"
@@ -643,9 +754,9 @@ func stoodStill(o domain.DriverObservation, match bool) bool {
 // printer reports for it: only where the printer reports this very attempt. A
 // job whose printer stands still without saying how the print ended is fenced:
 // it is neither completed nor is the next one's turn until a person has looked.
-func (q *QueueService) applyObserved(ctx context.Context, p *queuePrinter, o domain.DriverObservation) error {
+func (q *QueueService) applyObserved(ctx context.Context, p *queuePrinter, o domain.DriverObservation, seen printSeen) error {
 	paused, early := false, false
-	err := q.update(ctx, p, change{action: "observed", actor: domain.DaemonActor}, func(tx *domain.QueueTx) error {
+	err := q.update(ctx, p, change{action: "observed", actor: domain.DaemonActor, seen: seen}, func(tx *domain.QueueTx) error {
 		h := tx.Head()
 		if h == nil || h.Status.Waiting() || h.Status == domain.JobDispatching {
 			return nil

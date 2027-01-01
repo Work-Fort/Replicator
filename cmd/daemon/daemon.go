@@ -36,6 +36,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata" // the days of the statistics are those of the viewer, also on a host without time zones
 
 	"github.com/spf13/cobra"
 
@@ -296,6 +297,9 @@ type ServerConfig struct {
 	// reads the history.
 	LifetimeSync      time.Duration
 	LifetimeEndDelays []time.Duration
+	// FilamentInterval overrides how often it is found out where the filament of the
+	// prints went that have ended.
+	FilamentInterval time.Duration
 }
 
 // notifiers are the notifiers of a configuration, all nil without one.
@@ -779,8 +783,8 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// the jobs of the history that ended after it.
 	lifetime := service.NewLifetimeService(service.LifetimeConfig{
 		Store: store, PrinterID: primary, History: p, Announce: announceMilestone, Logger: log,
-		MilestoneStepH: cfg.Lifetime.MilestoneStepH,
-		SyncInterval:   cfg.LifetimeSync, EndDelays: cfg.LifetimeEndDelays,
+		Coverage: store, MilestoneStepH: cfg.Lifetime.MilestoneStepH,
+		SyncInterval: cfg.LifetimeSync, EndDelays: cfg.LifetimeEndDelays,
 	})
 	// The maintenance reminder follows the lifetime counter's live figure.
 	maintenance := service.NewMaintenanceService(service.MaintenanceConfig{
@@ -788,6 +792,21 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	})
 	lifetime.Follow(maintenance.Check)
 	observers = append(observers, spools, lifetime)
+	// What each printer has done. It reads the records only, and the stored files for
+	// where the filament of a print went.
+	statsCfg := service.StatsConfig{
+		Store: store, Lifetime: store, Credentials: store, Auth: access, Printers: printers, Records: store,
+		Profiler: elegooslicer.FilamentProfiler{}, Interval: cfg.FilamentInterval, Logger: log,
+	}
+	if objects != nil {
+		statsCfg.Objects = objects // a nil *artifactfs.Storage in it would not be nil
+	}
+	stats := service.NewStatsService(statsCfg)
+	if bambuPrinter == nil {
+		// These follow a CC2 only. Of the other kind the queue's prints are known.
+		stats.AddDirect(primary, service.DirectStats{Lifetime: lifetime, Maintenance: maintenance, Spools: spools})
+	}
+	printers.CountPrintTime(stats.PrintTime)
 	spoolCtx, spoolCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer spoolCancel()
 	spoolsDone := make(chan struct{})
@@ -798,6 +817,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 		if artifacts != nil {
 			wg.Go(func() { artifacts.Run(spoolCtx) })
 			wg.Go(func() { jobs.Run(spoolCtx) })
+			wg.Go(func() { stats.Run(spoolCtx) })
 		}
 		spools.Run(spoolCtx)
 		wg.Wait()
@@ -870,7 +890,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	api := httpapi.Config{
 		Version: cfg.Version, Printers: printers, PrinterID: primary, Feed: feed, Status: p, Canvas: p, Files: p, Notifier: cfg.Notifier != nil,
 		Spools: spools, JamFallback: jamFallback, Timelapses: timelapses, Lifetime: lifetime, Maintenance: maintenance,
-		Credentials: credentials,
+		Credentials: credentials, Stats: stats,
 		Versions: service.NewDaemonVersionService(service.DaemonVersionsConfig{
 			Build: config.Build(cfg.Version), Link: feed, Printer: p,
 		}),

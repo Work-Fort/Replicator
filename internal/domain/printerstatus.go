@@ -387,6 +387,17 @@ type Caller struct {
 	// API key, an agent, a service or a token that acts on behalf of a person,
 	// and never from anything the request says of itself.
 	DirectHumanSession bool
+	// Name is the person's, where it is safe to show (SafeDisplayName). It says
+	// nothing about who they are.
+	Name string
+}
+
+// Person is the caller where InteractiveHuman holds, else nobody.
+func (c Caller) Person() Person {
+	if !c.InteractiveHuman() {
+		return Person{}
+	}
+	return Person{Issuer: c.Issuer, Subject: c.Subject, Name: c.Name}
 }
 
 // InteractiveHuman reports whether the caller is known to be a person who is

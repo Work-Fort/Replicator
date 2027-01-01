@@ -26,7 +26,8 @@ type Authenticator interface {
 
 // WithAccess finds out who sent a request, and lets a caller that is not the
 // operator through to the printers' status, the artifacts, the print queues,
-// the bridges and the change of an access code only, which decide themselves what it may do there: not to the printer's
+// the bridges, the change of an access code, and the statistics and maintenance of
+// each printer only, which decide themselves what it may do there: not to the printer's
 // files and timelapses, the daemon's records or the old single-printer status,
 // which know no permission per printer. The health checks are open.
 func WithAccess(auth Authenticator, next http.Handler) http.Handler {
@@ -44,7 +45,7 @@ func WithAccess(auth Authenticator, next http.Handler) http.Handler {
 		switch {
 		case err != nil:
 			w.Header().Set("WWW-Authenticate", "Bearer")
-		case caller.Operator, isArtifactPath(r.URL.Path), isQueueRoute(r.Method, r.URL.Path), isCredentialRoute(r.Method, r.URL.Path), read && r.URL.Path == BridgePath:
+		case caller.Operator, isArtifactPath(r.URL.Path), isQueueRoute(r.Method, r.URL.Path), isCredentialRoute(r.Method, r.URL.Path), isStatsRoute(r.Method, r.URL.Path), read && r.URL.Path == BridgePath:
 		case !read:
 			err = domain.ErrControlDenied
 		case r.URL.Path != "/v1/printers" && !isPrinterStatusPath(r.URL.Path):

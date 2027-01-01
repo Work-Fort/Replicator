@@ -23,7 +23,8 @@ type SpoolStore interface {
 	SaveSpool(ctx context.Context, printerID string, s *SpoolUsage) error
 	// GetPrintTally fails with ErrNotFound before the first print.
 	GetPrintTally(ctx context.Context, printerID string) (*PrintTally, error)
-	// SavePrintTally replaces the print tally; there is one per printer.
+	// SavePrintTally replaces the print tally; there is one per printer. With it,
+	// both or neither, p.AddedG goes to the printer's filament total, and is 0 then.
 	SavePrintTally(ctx context.Context, printerID string, p *PrintTally) error
 }
 
@@ -57,6 +58,7 @@ type Store interface {
 	QueueStore
 	BridgeStore
 	CredentialStore
+	StatsStore
 	HealthChecker
 	io.Closer
 }

@@ -188,13 +188,19 @@ func (s *Store) GetPrintTally(ctx context.Context, printerID string) (*domain.Pr
 	return p, nil
 }
 
-// SavePrintTally replaces the print tally.
+// SavePrintTally replaces the print tally, and adds what it accounted to the
+// printer's filament total.
 func (s *Store) SavePrintTally(ctx context.Context, printerID string, p *domain.PrintTally) error {
 	if err := domain.CheckPrinterID(printerID); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("save print tally: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // nothing after a commit
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO print_tally (printer_id, job, filename, total_g, filaments, progress, canvas_id, tray_id, ended, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (printer_id) DO UPDATE SET
@@ -205,7 +211,20 @@ func (s *Store) SavePrintTally(ctx context.Context, printerID string, p *domain.
 	if err != nil {
 		return fmt.Errorf("save print tally: %w", err)
 	}
-	p.UpdatedAt = now
+	if p.AddedG > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO printer_stats (printer_id, filament_total_g, filament_since_us) VALUES (?, ?, ?)
+			 ON CONFLICT (printer_id) DO UPDATE SET
+			   filament_total_g = COALESCE(printer_stats.filament_total_g, 0) + excluded.filament_total_g,
+			   filament_since_us = COALESCE(printer_stats.filament_since_us, excluded.filament_since_us)`,
+			printerID, p.AddedG, now.UnixMicro()); err != nil {
+			return fmt.Errorf("save print tally: the filament total: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save print tally: %w", err)
+	}
+	p.UpdatedAt, p.AddedG = now, 0
 	return nil
 }
 

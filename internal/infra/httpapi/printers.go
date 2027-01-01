@@ -44,7 +44,7 @@ func registerPrinterRoutes(mux *http.ServeMux, printers PrinterReader) {
 		for _, p := range page.Printers {
 			out.Printers = append(out.Printers, &replicatorv1.PrinterSummary{
 				PrinterId: p.ID, DisplayName: p.DisplayName, Driver: driverToProto(p.Driver), Link: linkToProto(p.Link),
-				ManagementMode: managementToProto(p.Management),
+				ManagementMode: managementToProto(p.Management), PrintTimeTotalS: p.PrintTimeS,
 			})
 		}
 		writeProto(w, http.StatusOK, out)

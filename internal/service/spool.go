@@ -352,6 +352,7 @@ func (s *SpoolService) credit(ctx context.Context, tally *domain.PrintTally, per
 	}
 	grams := tally.TotalG * float64(percent-tally.Progress) / 100
 	tally.Progress = percent
+	tally.AddedG += grams // whichever spool it came from, and whatever becomes of that
 	if tally.TrayID < 0 {
 		return nil // no Canvas slot was active: the filament came from elsewhere
 	}
@@ -426,7 +427,9 @@ type SpoolTally struct {
 	CanvasID int
 	// State is the slot's state as the Canvas reports it now: "empty",
 	// "ready" or "loaded"; "" when no status has said.
-	State    string
+	State string
+	// Present: the slot holds a spool, as far as is known.
+	Present  bool
 	Active   bool
 	Material string
 	Color    string
@@ -479,7 +482,7 @@ func trayStateName(status int) string {
 func (s *SpoolService) tallyOf(u *domain.SpoolUsage) SpoolTally {
 	capacity := s.Capacity(u)
 	return SpoolTally{
-		Spool: u.SpoolNumber(), TrayID: u.TrayID, CanvasID: u.CanvasID,
+		Spool: u.SpoolNumber(), TrayID: u.TrayID, CanvasID: u.CanvasID, Present: u.Present,
 		Material: u.Material, Color: u.Color, Name: u.Name, Brand: u.Brand,
 		CapacityG: capacity, CapacitySet: u.CapacityG > 0, UsedG: u.UsedG,
 		RemainingG: max(capacity-u.UsedG, 0), EstimatedG: u.EstimatedG, Finished: u.Finished,
@@ -496,7 +499,7 @@ func (s *SpoolService) liveTally(cv *domain.CanvasInfo, u *domain.SpoolUsage) Sp
 	for _, c := range cv.CanvasList {
 		for _, tr := range c.TrayList {
 			if c.CanvasID == u.CanvasID && tr.TrayID == u.TrayID {
-				t.State = trayStateName(tr.Status)
+				t.State, t.Present = trayStateName(tr.Status), tr.Status != domain.TrayEmpty
 			}
 		}
 	}

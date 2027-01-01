@@ -89,7 +89,7 @@ func WithRequestLogging(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		level := slog.LevelInfo
-		if rec.status < 400 && r.Method == http.MethodGet && (r.URL.Path == "/v1/status" || r.URL.Path == "/v1/health" || r.URL.Path == "/ui/health" || isPrinterStatusPath(r.URL.Path)) {
+		if rec.status < 400 && r.Method == http.MethodGet && (r.URL.Path == "/v1/status" || r.URL.Path == "/v1/health" || r.URL.Path == "/ui/health" || isPrinterStatusPath(r.URL.Path) || isStatsRoute(r.Method, r.URL.Path)) {
 			level = slog.LevelDebug
 		}
 		slog.Log(r.Context(), level, "request",

@@ -436,8 +436,8 @@ auth:
 
 - Without a grant a caller may do nothing. Grants that fit the same caller add up.
   The permissions are `status:read`, `printer:bridge` (see "Bridged printers"),
-  `printer:configure` (see "Changing the access code"; for people only) and
-  those under "Stored files" and "Print queues"; `"*"` is all of them. None gives the rest of the API, which stays the
+  `printer:configure` (see "Changing the access code"; for people only, and also for
+  recording that maintenance was done) and those under "Stored files" and "Print queues"; `"*"` is all of them. None gives the rest of the API, which stays the
   operator's.
 - The signature (RS256, ES256 or EdDSA), `iss`, `exp`, `nbf`, `sub` and, where
   configured, `aud` are checked. The keys are fetched when they are first needed,
@@ -478,6 +478,8 @@ but a read.
 | `GET` | `/v1/printers` | The printers the caller may read (`page_size` 1 to 200, default 50; `page_token`) |
 | `GET` | `/v1/printers/{printer_id}/status` | One printer's status: the link, how fresh the observation is and when it was made, the state, temperatures and progress |
 | `POST` | `/v1/printers/{printer_id}/credentials` | Changes the printer's access code: `{"access_code": "...", "force": false}`. Only for a person with `printer:configure` (see "Changing the access code"); anybody else gets the 404 of a printer that does not exist. Answers with `verified` or `forced`, and the link, never with the code. Refusals have a `code`: `auth_failed` (422), `serial_mismatch` (409), `managed_by_bridge` (409), `unreachable` (503), `sealing_key_unconfigured` (503). Nothing is saved then. |
+| `GET` | `/v1/printers/{printer_id}/stats` | What one printer has done, and its maintenance and spools (see "Statistics"). `tz=<IANA name>` is the time zone of the days (default UTC) |
+| `POST` | `/v1/printers/{printer_id}/maintenance/{task_id}/done` | Records that a maintenance task was done just now: `{"note": "..."}`, at most 500 characters, or no body. Only for a person with `printer:configure`; anybody else gets the 404 of a printer or a task that does not exist. Answers with the task. Nothing is sent to the printer. |
 | `GET` | `/v1/bridge` | WebSocket: connects a printer on a user's own network (see "Bridged printers") |
 | `GET` | `/ui/health` | The service manifest (`workfort.common.v1.ServiceManifest`); 267: healthy, without a UI |
 | `GET` | `/v1/files` | A page of the printer's files (`storage=local\|usb`, `offset`, `limit`) |
@@ -502,7 +504,7 @@ but a read.
 | `DELETE` | `/v1/artifacts/{artifact_id}` | Deletes it. 204 |
 | `POST` | `/v1/artifacts/{artifact_id}/download-link` | A signed link to download it: `{"disposition": "attachment"}` (the default) or `"inline"` |
 | `GET` | `/v1/storage/usage` | How much the stored files take up (`bucket_kind`, `page_size`, `page_token`) |
-| `GET` | `/openapi.json`, `/docs` | The API's OpenAPI description (without the video download, which streams, and the printer, artifact and storage endpoints and the manifest, which are defined in Proto) |
+| `GET` | `/openapi.json`, `/docs` | The API's OpenAPI description (without the video download, which streams, and the printer, statistics, artifact and storage endpoints and the manifest, which are defined in Proto) |
 
 `/v1/printers` and the status are the ProtoJSON of
 `workfort.replicator.v1` (`github.com/Work-Fort/Proto`). In a status:
@@ -519,6 +521,37 @@ but a read.
 - `management_mode`, also in the list, says who keeps the access code: `DIRECT`
   (the daemon) or `BRIDGED` (the bridge on its owner's machine). A client asks for an
   access code only for `DIRECT`, never where it is missing or not known.
+
+#### Statistics
+
+`GET /v1/printers/{printer_id}/stats` is the ProtoJSON of
+`workfort.replicator.v1.PrinterStatsResponse`. **What is not known is left out, and is
+never 0.** Each `..._counted_since` says since when its numbers count: nothing of
+before is made up.
+
+- `status:read` for the printer is enough for most of it. `top_users` also needs
+  `queue:read`, and `credentials_updated_at` a person with `printer:configure` and a
+  printer that the daemon connects to itself.
+- **Prints and their time**: for the daemon's own printer from its history, together
+  with the queue; a print that both know of counts once. The total is the lifetime
+  counter where its baseline is set. The history holds the last 50 prints, so after
+  more than that which the daemon did not see, the counting begins anew. Of any
+  other printer (a bridged one, or a Bambu Lab printer) only the prints of its queue
+  are known, since the first one, and it has no spools and no maintenance here.
+- **Days**: the last 30, from midnight to midnight in `tz`. One of which only a part is
+  known is left out.
+- **People**: a print counts for the person who added it to the queue, or who had it
+  started where an agent had added it: only people with a token of the OpenID Connect
+  issuer, told apart by issuer and subject. The name is the token's `name` or
+  `preferred_username`, unless that looks like an address or an ID. Who has none is
+  shown as "Former member".
+- **Filament**: `filament_total_g` is the estimate of the spool tallies (see "Spool
+  tracking"), and counts on when a spool is changed or its tally is set by hand.
+  `filament_efficiency` is read from the G-code of the queue's prints (the comments of
+  ElegooSlicer, OrcaSlicer and Bambu Studio). A file that says too little, and a print
+  that stopped nobody knows where, are left out.
+- **Maintenance**: the service of the reminder (`service`), and each task that the
+  routine log has.
 
 The video download is 200 with the file (its printer path in
 `X-Replicator-Video-Path`), or an error response if it failed before the first
@@ -1344,7 +1377,8 @@ internal/
                                     ArtifactService (the stored files: who may do what,
                                     links, limits, storage usage), BridgeService (the
                                     printers on users' own networks), CredentialService
-                                    (changes the access code)
+                                    (changes the access code), StatsService (what each
+                                    printer has done, and its maintenance tasks)
                         not wired   PrintService (idle check, start), JobService (slice,
                                     upload, start), MachineService, ReceiveService (uploads)
   cadlive/            the live CAD proof (not wired): typed modelling steps in the SolidCraft web
@@ -1355,7 +1389,8 @@ internal/
     bambuprinter/     a Bambu Lab printer as the daemon's own, over pkg/driver/bambu (+ bambutest,
                       an in-process fake printer)
     fakeprinter/      a simulated printer: the fake driver
-    elegooslicer/     ElegooSlicer: its printer list (daemon); slicing, presets, GUI (not wired)
+    elegooslicer/     ElegooSlicer: its printer list, and where the filament of
+                      a G-code file goes (daemon); slicing, presets, GUI (not wired)
     sqlite/, postgres/ the store on each database, with its migrations (goose, embedded)
     sealbox/          encrypts the access codes for the database
     db/               picks the store by the DSN
@@ -1376,6 +1411,8 @@ tests/e2e/            end-to-end tests of the built binary (a module of its own)
 | `PrinterReader` | everything the daemon may ask of the printer: the reading ports below, and nothing that commands it or writes to it | `printer.Link`, `bambuprinter.Printer` |
 | `PrinterStatusPort` | what the registry needs of a printer: its driver and its status stream, read only | `printer.StatusAdapter`, `bambuprinter.Printer`, `fakeprinter.Printer` |
 | `StatusReadAuthorizer` | which printers a caller may read | `service.AccessControl` |
+| `StatsStore` | since when what is counted, the prints of the queue, and where their filament went | `sqlite.Store`, `postgres.Store` |
+| `FilamentProfiler` | reads from G-code where its filament goes | `elegooslicer.FilamentProfiler` |
 | `StatusReader`, `CanvasReader` | the full printer status; the spools | `printer.Link` |
 | `StatusFollower` | the live printer status | `printer.Link`; `httpapi.Follower` (through the daemon) |
 | `PrinterInfoReader`, `Camera` | attributes, disk, history; snapshot | `printer.Link` |

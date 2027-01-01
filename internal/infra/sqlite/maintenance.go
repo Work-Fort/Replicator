@@ -44,12 +44,17 @@ func (s *Store) LatestMaintenanceInterval(ctx context.Context, printerID string)
 const maintenanceColumns = `id, done_at, lifetime_s, basis, note, created_at`
 
 // AddMaintenanceRecord records a service of the printer.
-func (s *Store) AddMaintenanceRecord(ctx context.Context, printerID string, r *domain.MaintenanceRecord) error {
+func (s *Store) AddMaintenanceRecord(ctx context.Context, printerID string, r *domain.MaintenanceRecord, events ...domain.AuditEvent) error {
 	if err := domain.CheckPrinterID(printerID); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("add maintenance record: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // nothing after a commit
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO maintenance_records (printer_id, done_at, lifetime_s, basis, note, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		printerID, stamp(r.DoneAt), r.LifetimeS, r.Basis, r.Note, stamp(now))
 	if err != nil {
@@ -57,6 +62,12 @@ func (s *Store) AddMaintenanceRecord(ctx context.Context, printerID string, r *d
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return fmt.Errorf("add maintenance record: %w", err)
+	}
+	if err := appendAudit(ctx, tx, printerID, events); err != nil {
+		return fmt.Errorf("add maintenance record: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("add maintenance record: %w", err)
 	}
 	r.ID, r.CreatedAt, r.DoneAt = id, now, r.DoneAt.UTC()
@@ -169,12 +180,17 @@ func (s *Store) MaintenanceReminders(ctx context.Context, printerID string, reco
 const maintenanceLogColumns = `id, done_at, lifetime_s, basis, task, note, created_at`
 
 // AddMaintenanceLogEntry records a routine maintenance entry.
-func (s *Store) AddMaintenanceLogEntry(ctx context.Context, printerID string, e *domain.MaintenanceLogEntry) error {
+func (s *Store) AddMaintenanceLogEntry(ctx context.Context, printerID string, e *domain.MaintenanceLogEntry, events ...domain.AuditEvent) error {
 	if err := domain.CheckPrinterID(printerID); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("add maintenance log entry: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // nothing after a commit
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO maintenance_log (printer_id, done_at, lifetime_s, basis, task, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		printerID, stamp(e.At), e.LifetimeS, e.Basis, e.Task, e.Note, stamp(now))
 	if err != nil {
@@ -182,6 +198,12 @@ func (s *Store) AddMaintenanceLogEntry(ctx context.Context, printerID string, e 
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return fmt.Errorf("add maintenance log entry: %w", err)
+	}
+	if err := appendAudit(ctx, tx, printerID, events); err != nil {
+		return fmt.Errorf("add maintenance log entry: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("add maintenance log entry: %w", err)
 	}
 	e.ID, e.CreatedAt, e.At = id, now, e.At.UTC()

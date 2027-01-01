@@ -469,7 +469,7 @@ func (q *QueueService) Enqueue(ctx context.Context, c domain.Caller, printerID s
 			PrintableArtifactID: file.ID, PrintableSHA256: file.SHA256,
 			Options: *in.Options, OptionsHash: in.Options.Hash(),
 			CreatedBy: c.Subject, CreatedAt: now.UTC().Truncate(time.Microsecond),
-			JobState: domain.JobState{Status: domain.JobQueued},
+			JobState: domain.JobState{Status: domain.JobQueued, Person: c.Person()},
 		}
 		err = q.locked(ctx, p, func(sight) error {
 			return q.update(ctx, p, change{action: callEnqueue.action, actor: c.Actor(), job: j.ID}, func(tx *domain.QueueTx) error {
@@ -682,6 +682,14 @@ func (q *QueueService) confirm(ctx context.Context, c domain.Caller, p *queuePri
 		j.SetStatus(domain.JobDispatching)
 		j.AttemptID, j.PrinterJobUUID, j.ReconciledNoID = d.attemptID, "", false
 		j.PauseGen, j.PauseConn, j.PauseConsumed = 0, 0, false
+		// The print counts for the person who added it. Where that was none, an agent
+		// say, it counts for the one who has it started.
+		if who := c.Person(); j.Person.Subject == "" {
+			j.Person = who
+		} else if j.Person.Issuer == who.Issuer && j.Person.Subject == who.Subject && who.Name != "" {
+			j.Person.Name = who.Name
+		}
+		j.StartedAt, j.EndedAt, j.LastLayer = time.Time{}, time.Time{}, 0
 		d.job = *j
 		return nil
 	})

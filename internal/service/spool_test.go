@@ -113,6 +113,10 @@ func TestSpoolTrackingArithmetic(t *testing.T) {
 			if got1, got2 := tr.store.used(1), tr.store.used(2); !near(got1, tc.want1) || !near(got2, tc.want2) {
 				t.Errorf("Spool 2 used %g g and Spool 3 %g g, want %g and %g", got1, got2, tc.want1, tc.want2)
 			}
+			// The printer's total has every gram once, whichever slot it came from.
+			if !near(tr.store.ledger, tc.want1+tc.want2) {
+				t.Errorf("the total is %g g, want %g", tr.store.ledger, tc.want1+tc.want2)
+			}
 			// What the prints added is all estimate.
 			if u := tr.store.spool(1); !near(u.EstimatedG, u.UsedG) {
 				t.Errorf("Spool 2: %g g of %g g estimated, want all of it", u.EstimatedG, u.UsedG)
@@ -121,6 +125,25 @@ func TestSpoolTrackingArithmetic(t *testing.T) {
 				t.Errorf("Spool 1, never active, used %g g", got)
 			}
 		})
+	}
+}
+
+// The printer's total goes on when a spool is changed or its tally is set by hand,
+// and has what no slot of a Canvas gave.
+func TestFilamentTotal(t *testing.T) {
+	tr := newTracking(nil)
+	noSlot := run(50, -1)
+	accountAll(t, tr.SpoolService, run(0, -1), noSlot)
+	if !near(tr.store.ledger, 100) || tr.store.used(1) != 0 {
+		t.Errorf("without a slot: the total is %g g, and Spool 2 used %g", tr.store.ledger, tr.store.used(1))
+	}
+	accountAll(t, tr.SpoolService, run(50, 1), run(60, 1))
+	if _, err := tr.Set(t.Context(), 2, SpoolUpdate{Reset: true}); err != nil {
+		t.Fatal(err)
+	}
+	accountAll(t, tr.SpoolService, run(70, 1))
+	if !near(tr.store.ledger, 140) || !near(tr.store.used(1), 20) {
+		t.Errorf("after a new spool: the total is %g g, and Spool 2 used %g; want 140 and 20", tr.store.ledger, tr.store.used(1))
 	}
 }
 
@@ -427,7 +450,7 @@ func TestSpoolReport(t *testing.T) {
 	if len(r.Spools) != 4 || r.ActiveSpool != 2 {
 		t.Fatalf("report: %d spools, active %d; want 4 and 2", len(r.Spools), r.ActiveSpool)
 	}
-	want := SpoolTally{Spool: 2, TrayID: 1, State: "loaded", Active: true, Material: "PETG", Color: "#000000", Name: "PETG Basic", Brand: "ACME",
+	want := SpoolTally{Spool: 2, TrayID: 1, State: "loaded", Present: true, Active: true, Material: "PETG", Color: "#000000", Name: "PETG Basic", Brand: "ACME",
 		CapacityG: 1000, UsedG: 50, RemainingG: 950, EstimatedG: 50}
 	if r.Spools[1] != want {
 		t.Errorf("Spool 2:\n got %+v\nwant %+v", r.Spools[1], want)
