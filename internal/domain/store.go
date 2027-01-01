@@ -56,6 +56,7 @@ type Store interface {
 	ArtifactStore
 	QueueStore
 	BridgeStore
+	CredentialStore
 	HealthChecker
 	io.Closer
 }

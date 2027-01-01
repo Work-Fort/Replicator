@@ -39,6 +39,11 @@ var errorKinds = []struct {
 	{domain.ErrBadPage, http.StatusBadRequest, "bad_page"},
 	{domain.ErrUnauthenticated, http.StatusUnauthorized, "unauthenticated"},
 	{domain.ErrAccessDenied, http.StatusForbidden, "access_denied"},
+	{domain.ErrCredentialRejected, http.StatusUnprocessableEntity, domain.ErrCredentialRejected.Code},
+	{domain.ErrPrinterMismatch, http.StatusConflict, domain.ErrPrinterMismatch.Code},
+	{domain.ErrManagedByBridge, http.StatusConflict, domain.ErrManagedByBridge.Code},
+	{domain.ErrPrinterUnreachable, http.StatusServiceUnavailable, domain.ErrPrinterUnreachable.Code},
+	{domain.ErrNoSealingKey, http.StatusServiceUnavailable, domain.ErrNoSealingKey.Code},
 	{domain.ErrBusy, http.StatusConflict, "busy"},
 	{domain.ErrUnavailable, http.StatusNotImplemented, "unavailable"},
 	// The daemon has no usable printer connection.

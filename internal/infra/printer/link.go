@@ -34,6 +34,7 @@ type Link struct {
 	mu     sync.Mutex
 	client *Client // nil between connections
 	err    error   // why there is no connection (nil before the first dial ends)
+	serial string  // of the printer connected last
 
 	// tried is closed when the first dial has succeeded or failed.
 	tried     chan struct{}
@@ -64,6 +65,9 @@ func (l *Link) Stream(ctx context.Context, h domain.StreamHandler) error {
 	c, opts, down, err := l.dial(ctx, h, ready)
 	l.mu.Lock()
 	l.client, l.err = c, err
+	if c != nil {
+		l.serial = c.SerialNumber()
+	}
 	l.mu.Unlock()
 	l.triedOnce.Do(func() { close(l.tried) })
 	if err != nil {
@@ -155,6 +159,14 @@ func (l *Link) current() *Client {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.client
+}
+
+// KnownSerial is the serial number of the printer that was connected last, ""
+// before the first connection.
+func (l *Link) KnownSerial() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.serial
 }
 
 // Connect reports whether the connection is open. It never dials: the

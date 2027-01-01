@@ -44,6 +44,7 @@ func registerPrinterRoutes(mux *http.ServeMux, printers PrinterReader) {
 		for _, p := range page.Printers {
 			out.Printers = append(out.Printers, &replicatorv1.PrinterSummary{
 				PrinterId: p.ID, DisplayName: p.DisplayName, Driver: driverToProto(p.Driver), Link: linkToProto(p.Link),
+				ManagementMode: managementToProto(p.Management),
 			})
 		}
 		writeProto(w, http.StatusOK, out)
@@ -107,6 +108,17 @@ func driverToProto(d domain.PrinterDriver) replicatorv1.PrinterDriver {
 	return replicatorv1.PrinterDriver_PRINTER_DRIVER_UNSPECIFIED
 }
 
+// managementToProto never takes a mode that is not known for a direct one.
+func managementToProto(m domain.ManagementMode) replicatorv1.PrinterManagementMode {
+	switch m {
+	case domain.ManagementDirect:
+		return replicatorv1.PrinterManagementMode_PRINTER_MANAGEMENT_MODE_DIRECT
+	case domain.ManagementBridged:
+		return replicatorv1.PrinterManagementMode_PRINTER_MANAGEMENT_MODE_BRIDGED
+	}
+	return replicatorv1.PrinterManagementMode_PRINTER_MANAGEMENT_MODE_UNSPECIFIED
+}
+
 func linkToProto(l domain.PrinterLink) *replicatorv1.LinkState {
 	out := &replicatorv1.LinkState{Reason: string(l.Reason), Since: timestamppb.New(l.Since)}
 	switch l.Phase {
@@ -136,7 +148,7 @@ func readingToProto(p domain.PrinterReading) *replicatorv1.PrinterStatus {
 		PrinterId: p.ID, DisplayName: p.DisplayName, Driver: driverToProto(p.Driver), Link: linkToProto(p.Link),
 		State: statesToProto[p.State], SubStatus: p.SubStatus,
 		BedTemp: temperatureToProto(p.Bed), NozzleTemp: temperatureToProto(p.Nozzle), ChamberTemp: temperatureToProto(p.Chamber),
-		ExceptionCodes: p.ExceptionCodes,
+		ExceptionCodes: p.ExceptionCodes, ManagementMode: managementToProto(p.Management),
 	}
 	switch p.Freshness {
 	case domain.FreshnessFresh:

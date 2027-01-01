@@ -21,7 +21,7 @@ type OIDCGrant struct {
 	// them, and UnassignedFiles the files that belong to none.
 	Printers []string
 	// Permissions are some of domain.PermStatusRead, domain.PermPrinterBridge,
-	// domain.QueuePermissions and those of the files, or Everything.
+	// domain.PermPrinterConfigure, domain.QueuePermissions and those of the files, or Everything.
 	Permissions []string
 }
 
@@ -33,7 +33,7 @@ func (g OIDCGrant) check() error {
 		return domain.Invalidf("the grant of %q has no permissions", g.Subject)
 	}
 	for _, p := range g.Permissions {
-		if p != Everything && p != domain.PermStatusRead && p != domain.PermPrinterBridge && !slices.Contains(artifactPermissions, p) && !slices.Contains(domain.QueuePermissions, p) {
+		if p != Everything && p != domain.PermStatusRead && p != domain.PermPrinterBridge && p != domain.PermPrinterConfigure && !slices.Contains(artifactPermissions, p) && !slices.Contains(domain.QueuePermissions, p) {
 			return domain.Invalidf("the grant of %q: %q is no permission", g.Subject, p)
 		}
 	}
@@ -106,8 +106,15 @@ func (a *AccessControl) MayBridge(_ context.Context, c domain.Caller, printerID 
 	return a.granted(c, domain.PermPrinterBridge).Covers(printerID)
 }
 
+// MayConfigurePrinter implements domain.PrinterConfigureAuthorizer. Who is not a
+// person who is there in person may not, whatever the grants say.
+func (a *AccessControl) MayConfigurePrinter(_ context.Context, c domain.Caller, printerID string) bool {
+	return c.InteractiveHuman() && a.granted(c, domain.PermPrinterConfigure).Covers(printerID)
+}
+
 var _ interface {
 	domain.BridgeAuthorizer
+	domain.PrinterConfigureAuthorizer
 	domain.QueueAuthorizer
 	domain.StatusReadAuthorizer
 	Authenticate(ctx context.Context, token string) (domain.Caller, error)

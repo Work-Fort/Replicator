@@ -65,6 +65,17 @@ func (r *PrinterRegistry) Rename(id, name string) {
 	}
 }
 
+// Lookup returns a printer and its link, for a caller whose access was checked.
+func (r *PrinterRegistry) Lookup(id string) (PrinterSummary, bool) {
+	r.mu.RLock()
+	e, ok := r.entries[id]
+	r.mu.RUnlock()
+	if !ok {
+		return PrinterSummary{}, false
+	}
+	return PrinterSummary{e.info, e.feed.Observation(r.maxAge).Link}, true
+}
+
 // PrinterSummary is a printer in the list.
 type PrinterSummary struct {
 	domain.PrinterInfo

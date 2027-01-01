@@ -31,6 +31,9 @@ type WatchConfig struct {
 	// OnLink, if set, is told every change of the connection: up, with its
 	// host and client ID, or down, with the reason.
 	OnLink func(domain.LinkState)
+	// Reload, if set, has the connection made anew at once for every value: the
+	// present one, or the attempt at one, ends, and no wait comes before the next.
+	Reload <-chan struct{}
 	// Logger defaults to discard.
 	Logger *slog.Logger
 	// After a failed dial or a lost connection the Watcher waits BackoffMin
@@ -75,6 +78,9 @@ func (w *Watcher) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return false
+		case <-cfg.Reload:
+			wait = cfg.BackoffMin
+			return true
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, cfg.BackoffMax)
@@ -94,7 +100,18 @@ func (w *Watcher) Run(ctx context.Context) {
 		}
 		connected := false
 		var up time.Time
-		err := cfg.Stream.Stream(ctx, domain.StreamHandler{
+		sctx, end := context.WithCancel(ctx)
+		reloaded := make(chan bool, 1)
+		go func() {
+			select {
+			case <-cfg.Reload:
+				end()
+				reloaded <- true
+			case <-sctx.Done():
+				reloaded <- false
+			}
+		}()
+		err := cfg.Stream.Stream(sctx, domain.StreamHandler{
 			OnConnected: func(c domain.Connection) {
 				connected, up = true, time.Now()
 				log.Info("connected to the printer", "host", c.Host, "client_id", c.ClientID)
@@ -102,8 +119,19 @@ func (w *Watcher) Run(ctx context.Context) {
 			},
 			OnStatus: onStatus,
 		})
+		end()
+		again := <-reloaded
 		if ctx.Err() != nil {
 			return
+		}
+		if again {
+			log.Info("connecting to the printer anew")
+			link(domain.LinkState{Phase: domain.LinkDown, Gen: gen, Reason: domain.ReasonDisconnected})
+			if connected {
+				cfg.Observer.Reset()
+			}
+			wait = cfg.BackoffMin
+			continue
 		}
 		link(domain.LinkState{Phase: domain.LinkDown, Gen: gen, Err: err})
 		if !connected {
