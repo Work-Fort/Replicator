@@ -213,7 +213,7 @@ describe('the page of a printer', () => {
     await open();
     for (const label of ['Print time', 'Prints', 'Filament efficiency', 'Filament printed']) expect(text(card(label))).toBe(`${label}Not known yet`);
     expect(el.querySelector('void-bar-chart')).toBeNull();
-    expect(text(el.querySelector('[data-people]'))).toBe('Who prints the mostNo prints yet');
+    expect(text(el.querySelector('[data-people]'))).toBe('Who prints the mostNot known yet');
     expect(text()).not.toContain('Spools');
     expect(el.querySelectorAll('.rp-card strong')).toHaveLength(0);
     unmount(el);
@@ -233,6 +233,15 @@ describe('the page of a printer', () => {
       await open();
       expect(text(card('Prints'))).toBe('Prints0Since Dec 3, 2026');
       expect([perDay(), people()]).toEqual(['Print time per dayNo prints yet', 'Who prints the mostNo prints yet']);
+      unmount(el);
+    }
+    // No prints used no filament, and have no efficiency.
+    for (const filament_total_g of [undefined, 0]) {
+      stats = { can_configure: false, prints_total: '0', filament_total_g, top_users: {} };
+      await open();
+      expect(text(card('Filament printed'))).toBe('Filament printed0 g');
+      expect(text(card('Filament efficiency'))).toBe('Filament efficiencyNot known yet');
+      expect(people()).toBe('Who prints the mostNo prints yet');
       unmount(el);
     }
     stats = { ...FULL, top_users: empty };

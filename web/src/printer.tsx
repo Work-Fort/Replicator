@@ -407,6 +407,8 @@ function Cards(props: { stats: PrinterStatsResponse }) {
   const s = () => props.stats;
   const lost = () => s().filamentEfficiency;
   const share = () => efficiency(lost());
+  /** No prints used no filament, also when the printer has no number for it. */
+  const filament = () => s().filamentTotalG ?? (s().printsTotal === 0n ? 0 : undefined);
   return (
     <div class="rp-cards">
       <Card label={words.printTime} value={s().printTimeTotalS === undefined ? undefined : exactTime(s().printTimeTotalS!)}>
@@ -433,7 +435,7 @@ function Cards(props: { stats: PrinterStatsResponse }) {
           </Show>
         </div>
       </Card>
-      <Card label={words.filamentPrinted} value={s().filamentTotalG === undefined ? undefined : weight(s().filamentTotalG!)}>
+      <Card label={words.filamentPrinted} value={filament() === undefined ? undefined : weight(filament()!)}>
         {since(s().filamentCountedSince)}
       </Card>
     </div>
@@ -477,10 +479,11 @@ export function huesOf(names: string[]): number[] {
   });
 }
 
-/** `prints`: how many there were, with those that nobody is known for. */
+/** `prints`: how many there were, with those that nobody is known for; undefined if that is unknown. */
 function People(props: { top: PrinterTopUsers; prints: bigint | undefined }) {
   const people = () => props.top.entries.slice(0, 5);
   const hues = () => huesOf(people().map((p) => p.displayName));
+  const nobody = () => (props.prints === undefined ? words.notKnown : props.prints > 0n ? words.notKnownWho : words.noPrints);
   const most = () => people().reduce((max, p) => Math.max(max, Number(p.durationS)), 1);
   return (
     <section class="rp-box" data-people>
@@ -490,7 +493,7 @@ function People(props: { top: PrinterTopUsers; prints: bigint | undefined }) {
           <p class="rp-muted">{since(props.top.countedSince)}</p>
         </Show>
       </div>
-      <Show when={people().length > 0} fallback={<p class="rp-muted">{props.prints ? words.notKnownWho : words.noPrints}</p>}>
+      <Show when={people().length > 0} fallback={<p class="rp-muted">{nobody()}</p>}>
         <ul class="rp-people">
           {/* Two people may have one name, so a place in the list is what tells them apart. */}
           <For each={people()} keyed={false}>

@@ -163,6 +163,13 @@ function Scrubber(props: {
   // moves a slider, however it is turned. So the pointer is read here; keys are the slider's own.
   const pointer = (el: HTMLElement) => {
     let held = false;
+    // The layout shows the readout on a phone only while the slider is used: while it
+    // is held, or from a key until the focus goes. :focus-visible would also match after a drag.
+    const use = (now: boolean) => el.toggleAttribute('data-used', now);
+    const hold = (now: boolean) => {
+      held = now;
+      use(now);
+    };
     const go = (e: PointerEvent) => {
       const { bottom, height } = el.getBoundingClientRect();
       const half = parseFloat(getComputedStyle(document.documentElement).fontSize) / 2 || 8;
@@ -173,7 +180,7 @@ function Scrubber(props: {
       if (e.button !== 0) return;
       // Or the page takes the focus back from the slider.
       e.preventDefault();
-      held = true;
+      hold(true);
       el.setPointerCapture?.(e.pointerId);
       slider.querySelector('input')?.focus({ preventScroll: true });
       go(e);
@@ -181,12 +188,15 @@ function Scrubber(props: {
     el.addEventListener('pointermove', (e) => {
       if (held) go(e);
     });
-    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(end, () => (held = false));
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(end, () => hold(false));
+    el.addEventListener('keydown', () => use(true));
+    el.addEventListener('focusout', () => use(held));
   };
   return (
     <>
       <div
         data-scrubber
+        class="rp-scrubber"
         ref={pointer}
         style={{
           position: 'absolute',

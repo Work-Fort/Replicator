@@ -322,13 +322,22 @@ describe('printers', () => {
         track.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientY }));
         await settle();
       };
+      // A phone shows the readout only while the slider is used.
+      const used = () => track.hasAttribute('data-used');
       await point('pointermove', 300);
       looksAt(96);
+      expect(used()).toBe(false);
       for (const [type, y, n] of [['pointerdown', 507, 1], ['pointermove', 307, 101], ['pointermove', 108, 200], ['pointermove', 0, 200], ['pointermove', 900, 1]] as const) {
         await point(type, y);
         looksAt(n, 96);
+        expect(used()).toBe(true);
       }
       await point('pointerup', 900);
+      expect(used()).toBe(false);
+      slider().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowUp' }));
+      expect(used()).toBe(true);
+      slider().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      expect(used()).toBe(false);
       await point('pointermove', 307);
       looksAt(1, 96);
       await press('Current progress');
