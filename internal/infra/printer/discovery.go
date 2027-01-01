@@ -140,6 +140,18 @@ func Discover(ctx context.Context, opts DiscoverOptions) ([]DiscoveredPrinter, e
 	}
 }
 
+// ProbeHost is Probe for an IPv4 address or a name.
+func ProbeHost(ctx context.Context, host string, port int) (DiscoveredPrinter, error) {
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil {
+		return DiscoveredPrinter{}, err
+	}
+	if len(ips) == 0 {
+		return DiscoveredPrinter{}, errors.New("no IPv4 address")
+	}
+	return Probe(ctx, ips[0], port)
+}
+
 // probeResend is how often Probe repeats its question: UDP can lose it.
 const probeResend = 500 * time.Millisecond
 

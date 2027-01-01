@@ -92,6 +92,7 @@ func (s *BridgeService) Restore(ctx context.Context) error {
 
 // add makes a printer known to the queue and the registry. The caller holds mu.
 func (s *BridgeService) add(ctx context.Context, info domain.PrinterInfo) (*bridgedPrinter, error) {
+	info.Management = domain.ManagementBridged
 	p := &bridgedPrinter{svc: s, id: info.ID, feed: NewStatusFeed()}
 	p.feed.SetLink(domain.LinkState{Phase: domain.LinkDown, Reason: domain.ReasonDisconnected})
 	if err := s.cfg.Queue.RegisterBridged(ctx, info, p); err != nil {

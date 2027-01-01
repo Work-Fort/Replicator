@@ -53,6 +53,8 @@ type SystemInfo struct {
 	Raw          json.RawMessage `json:"-"`
 }
 
+var errNoSystemInfo = errors.New("replicator: system info: response has no system_info")
+
 // SystemInfo calls GET /system/info with the access code as X-Token header
 // and query parameter (ElegooCC2MqttProtocol::validateConnectionParams).
 // elegoo-link uses it to learn the serial number before connecting.
@@ -82,7 +84,7 @@ func (c *Client) SystemInfo(ctx context.Context) (*SystemInfo, error) {
 		return nil, &HTTPError{Op: "system info", StatusCode: resp.StatusCode, Code: ErrorCode(*body.ErrorCode)}
 	}
 	if len(body.SystemInfo) == 0 {
-		return nil, errors.New("replicator: system info: response has no system_info")
+		return nil, errNoSystemInfo
 	}
 	var si SystemInfo
 	if err := json.Unmarshal(body.SystemInfo, &si); err != nil {

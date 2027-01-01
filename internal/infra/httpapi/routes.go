@@ -43,6 +43,9 @@ type Config struct {
 	// Bridge takes the connections of the bridges to users' printers. Without it
 	// there is no BridgePath.
 	Bridge Bridge
+	// Credentials changes the printers' access codes. Without it there is no
+	// /v1/printers/{printer_id}/credentials.
+	Credentials Credentials
 	// PrinterID is the daemon's own printer, whose records Spools,
 	// JamFallback, Lifetime and Maintenance are.
 	PrinterID string
@@ -86,7 +89,8 @@ const MaxLongPoll = 10 * time.Second
 // The API is status-only: it reads from the printer and never commands it or
 // writes to it. The routes that change something change the daemon's own
 // records only (the spool tallies, the lifetime counter, the maintenance
-// log) and the files it stores (the artifacts), which stay on its own disk. Every other request that is not a read is denied (handleUnrouted).
+// log, the access code it signs in to the printer with) and the files it stores
+// (the artifacts), which stay on its own disk. Every other request that is not a read is denied (handleUnrouted).
 func Register(mux *http.ServeMux, cfg Config) {
 	hc := huma.DefaultConfig("replicator", cfg.Version)
 	hc.Info.Description = "The replicator daemon's REST API: the printer's status, its files and spools, and the daemon's own records of it. It is status-only: it does not control the printer, and a request that would is denied (403). The print queues (/v1/printers/{printer_id}/jobs, /v1/jobs) and the stored files are described in the contract workfort.replicator.v1."
@@ -106,6 +110,9 @@ func Register(mux *http.ServeMux, cfg Config) {
 	}
 	if cfg.Bridge != nil {
 		mux.HandleFunc("GET "+BridgePath, handleBridge(cfg.Bridge))
+	}
+	if cfg.Credentials != nil {
+		registerCredentialRoutes(mux, cfg.Credentials)
 	}
 	registerStatusRoutes(api, cfg.Feed, cfg.Status)
 	registerFileRoutes(api, cfg.Files)

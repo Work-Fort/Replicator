@@ -107,6 +107,7 @@ So the environment beats the files, and both beat a flag.
 | `host` | `REPLICATOR_HOST` | `--host` (`daemon`) | the only CC2 in ElegooSlicer's printer list | Daemon. The printer's address: a host name or IP, optionally `host:port` with the port of its MQTT broker (default 1883). Without it, the printer list must hold exactly one Centauri Carbon 2. |
 | `http.port` | `REPLICATOR_HTTP_PORT` | none | `80` | Daemon. The port of the printer's HTTP service (timelapse downloads, and the serial number where neither `printer.serial` nor the printer list gives it). |
 | `access.code` | `REPLICATOR_ACCESS_CODE` | none | from ElegooSlicer's printer list | Daemon. The printer's access code. A secret. |
+| `credentials.sealing_key` | `REPLICATOR_CREDENTIALS_SEALING_KEY` | none | none | Daemon. The key that access codes changed through the API are encrypted with in the database: 32 random bytes, in base64 or as 64 hex digits (see "Changing the access code"). Without it none can be changed. A secret. |
 | `printer.list` | `REPLICATOR_PRINTER_LIST` | `--printer-list` (`daemon`) | `~/.config/ElegooSlicer/user/printer_list.json` | Daemon. A printer list of ElegooSlicer, if the server has one: the fallback for the printer's host, access code and serial number. The file is only read. |
 | `printer.id` | `REPLICATOR_PRINTER_ID` | none | the ID in the database; for a new one that of `$XDG_STATE_HOME/replicator/printer-id`, else made once | Daemon. The ID clients know the printer by (`prt_...`). The database keeps it from the first start on; the daemon does not start with another one (see "The printer's identity"). `prt_legacy_default` is reserved. |
 | `printer.name` | `REPLICATOR_PRINTER_NAME` | none | none | Daemon. The printer's display name. |
@@ -194,6 +195,45 @@ and is not mode 600. The secrets are never logged and no endpoint returns
 them. A client machine needs no secrets, except its `token` where the daemon asks for one. Where the daemon runs on a
 host whose ElegooSlicer already knows the printer, the access code is read
 from the slicer's printer list and no secrets file is needed either.
+
+### Changing the access code
+
+A person who is signed in (see "People who sign in") and has the permission
+`printer:configure` for the printer can change its access code while the daemon
+runs, with `POST /v1/printers/{printer_id}/credentials`. It needs a sealing key:
+
+```sh
+openssl rand -base64 32   # 32 random bytes; 64 hex digits work too
+```
+
+```yaml
+# ~/.config/replicator/secrets.yaml (mode 600)
+credentials:
+  sealing_key: "<the key>"
+```
+
+- **Stored encrypted**: AES-256-GCM, bound to the printer, in the table
+  `printer_credentials`. The key is never in the database, so back it up apart
+  from it. A key that is no 32 bytes stops the start.
+- **It wins over the configured one**: a saved access code is used in place of
+  `access.code` and the printer list. One that cannot be decrypted (another key,
+  no key, a damaged row) is never passed over for them: the link stays down with
+  the reason `credential_unreadable` until the access code is entered again or
+  the right key is back.
+- **Tried first**: the daemon tries the new code on the printer before it saves
+  it, and then makes its connection anew with it, without a restart. `force` saves
+  it without that, but only where the printer does not answer.
+- **Sent to no other device**: before every use of an entered or saved code the
+  daemon asks the configured address over UDP (port 52700), without the code, for
+  its serial number. Another one than `printer.serial`, the printer list's or that
+  of the printer connected before gets nothing (`serial_mismatch`), and neither
+  does a device that does not answer (`endpoint_unverified`). So this needs UDP
+  port 52700 and the HTTP port (`http.port`) of the printer beside its MQTT port.
+  The configured `access.code` does not. After a change of the printer itself, set
+  `printer.serial`.
+- Where no serial number is known, the first printer that takes the code settles
+  it. A code saved with `force` before that is not used: enter it again when the
+  printer is on.
 
 ## Running the daemon
 
@@ -324,7 +364,8 @@ auth:
 ```
 
 - Without a grant a caller may do nothing. Grants that fit the same caller add up.
-  The permissions are `status:read`, `printer:bridge` (see "Bridged printers") and
+  The permissions are `status:read`, `printer:bridge` (see "Bridged printers"),
+  `printer:configure` (see "Changing the access code"; for people only) and
   those under "Stored files" and "Print queues"; `"*"` is all of them. None gives the rest of the API, which stays the
   operator's.
 - The signature (RS256, ES256 or EdDSA), `iss`, `exp`, `nbf`, `sub` and, where
@@ -365,6 +406,7 @@ but a read.
 | `GET` | `/v1/status` | The printer's merged status and the connection state. With `after=<seq>&wait=<seconds, up to 10>` a long poll: held until something changes. With `refresh=true` the daemon fetches the full status from the printer first. |
 | `GET` | `/v1/printers` | The printers the caller may read (`page_size` 1 to 200, default 50; `page_token`) |
 | `GET` | `/v1/printers/{printer_id}/status` | One printer's status: the link, how fresh the observation is and when it was made, the state, temperatures and progress |
+| `POST` | `/v1/printers/{printer_id}/credentials` | Changes the printer's access code: `{"access_code": "...", "force": false}`. Only for a person with `printer:configure` (see "Changing the access code"); anybody else gets the 404 of a printer that does not exist. Answers with `verified` or `forced`, and the link, never with the code. Refusals have a `code`: `auth_failed` (422), `serial_mismatch` (409), `managed_by_bridge` (409), `unreachable` (503), `sealing_key_unconfigured` (503). Nothing is saved then. |
 | `GET` | `/v1/bridge` | WebSocket: connects a printer on a user's own network (see "Bridged printers") |
 | `GET` | `/ui/health` | The service manifest (`workfort.common.v1.ServiceManifest`); 267: healthy, without a UI |
 | `GET` | `/v1/files` | A page of the printer's files (`storage=local\|usb`, `offset`, `limit`) |
@@ -401,8 +443,11 @@ but a read.
 - `state` is `OFFLINE` whenever the link is not up. `IDLE` does **not** mean
   that the bed is clear.
 - `link.reason` is one of `timeout`, `unauthorized`, `too_many_clients`,
-  `unreachable`, `disconnected`, `config_error`, or left out; for a bridged printer
-  also `serial_mismatch` and `endpoint_unverified`.
+  `unreachable`, `disconnected`, `config_error`, `serial_mismatch`,
+  `endpoint_unverified`, `credential_unreadable`, or left out.
+- `management_mode`, also in the list, says who keeps the access code: `DIRECT`
+  (the daemon) or `BRIDGED` (the bridge on its owner's machine). A client asks for an
+  access code only for `DIRECT`, never where it is missing or not known.
 
 The video download is 200 with the file (its printer path in
 `X-Replicator-Video-Path`), or an error response if it failed before the first
@@ -1225,7 +1270,8 @@ internal/
                                     notifications; only started with a notifier),
                                     ArtifactService (the stored files: who may do what,
                                     links, limits, storage usage), BridgeService (the
-                                    printers on users' own networks)
+                                    printers on users' own networks), CredentialService
+                                    (changes the access code)
                         not wired   PrintService (idle check, start), JobService (slice,
                                     upload, start), MachineService, ReceiveService (uploads)
   infra/
@@ -1234,6 +1280,7 @@ internal/
     fakeprinter/      a simulated printer: the fake driver
     elegooslicer/     ElegooSlicer: its printer list (daemon); slicing, presets, GUI (not wired)
     sqlite/, postgres/ the store on each database, with its migrations (goose, embedded)
+    sealbox/          encrypts the access codes for the database
     db/               picks the store by the DSN
     storetest/        the store's contract, run against both
     artifactfs/       the stored files in a directory, and the signed links to them
@@ -1268,6 +1315,8 @@ tests/e2e/            end-to-end tests of the built binary (a module of its own)
 | `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage` |
 | `QueueDriver` | uploads a file, starts, pauses, resumes, cancels and stops | `printer.QueueDriver`, with `actuation.enable` only; `fakeprinter.Machine` in tests |
 | `ArtifactUploader`, `ConnectionObserver` | a `QueueDriver` whose printer side fetches files itself; one that is told its connection's stored generation | `service.BridgeService`'s printers |
+| `CredentialStore`, `PrinterConfigureAuthorizer` | the encrypted access codes; who may change one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
+| `CredentialSealer`, `CredentialProber` | encrypts an access code; tries one on the printer | `sealbox.Box`; `printer.Prober` |
 | `BridgeStore`, `BridgeAuthorizer` | the bridged printers and whose they are; who may bridge one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
 | `ArtifactStoragePort` | the bytes of the stored files, and signed links to them; an S3 bucket would be another adapter | `artifactfs.Storage` |
 | `ArtifactStore` | the stored files' records | `sqlite.Store`, `postgres.Store` |

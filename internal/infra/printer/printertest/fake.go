@@ -60,6 +60,7 @@ type Printer struct {
 	t    testing.TB
 
 	mu        sync.Mutex
+	code      string
 	regReply  string
 	noPong    bool
 	registers []map[string]string
@@ -93,8 +94,9 @@ func (h *auth) OnConnectAuthenticate(cl *mochi.Client, pk packets.Packet) bool {
 		Password: string(pk.Connect.Password), Clean: pk.Connect.Clean,
 		Keepalive: pk.Connect.Keepalive, ProtocolVersion: pk.ProtocolVersion,
 	})
+	code := h.p.code
 	h.p.mu.Unlock()
-	if string(pk.Connect.Username) != "elegoo" || string(pk.Connect.Password) != AccessCode {
+	if string(pk.Connect.Username) != "elegoo" || code != "" && string(pk.Connect.Password) != code {
 		return false
 	}
 	h.p.endOldSession(cl.ID)
@@ -144,7 +146,7 @@ func New(t testing.TB) *Printer {
 // own and hands the listener in.
 func NewOnListener(t testing.TB, ln net.Listener) *Printer {
 	t.Helper()
-	p := &Printer{t: t, regReply: "ok"}
+	p := &Printer{t: t, code: AccessCode, regReply: "ok"}
 	p.srv = mochi.New(&mochi.Options{
 		InlineClient: true,
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -279,6 +281,9 @@ func (p *Printer) Reply(req Request, result map[string]any) {
 		p.t.Fatal(err)
 	}
 }
+
+// SetAccessCode changes the access code; "" takes any. A connection that is open stays.
+func (p *Printer) SetAccessCode(code string) { p.mu.Lock(); p.code = code; p.mu.Unlock() }
 
 // SetRegisterReply sets the "error" string of register responses ("ok" by
 // default). "" means no response.

@@ -51,7 +51,22 @@ type PrinterInfo struct {
 	// DisplayName is the name an administrator gave the printer.
 	DisplayName string
 	Driver      PrinterDriver
+	// Management is who connects to the printer. It is not stored.
+	Management ManagementMode
 }
+
+// ManagementMode is who connects to a printer and keeps its access code.
+type ManagementMode int
+
+const (
+	// ManagementUnknown is also that of a simulated printer. It is never taken
+	// for one of the others.
+	ManagementUnknown ManagementMode = iota
+	// ManagementDirect: Replicator itself.
+	ManagementDirect
+	// ManagementBridged: a bridge on its owner's machine.
+	ManagementBridged
+)
 
 // PrinterIDPrefix starts every printer ID.
 const PrinterIDPrefix = "prt_"
@@ -82,10 +97,12 @@ const (
 	ReasonUnreachable    LinkReason = "unreachable"
 	ReasonDisconnected   LinkReason = "disconnected"
 	ReasonConfigError    LinkReason = "config_error"
-	// The next two come from a bridge only: another device answers in the
-	// printer's place, or nothing there says that it is the printer.
+	// Another device answers in the printer's place, or nothing there says that
+	// it is the printer.
 	ReasonSerialMismatch     LinkReason = "serial_mismatch"
 	ReasonEndpointUnverified LinkReason = "endpoint_unverified"
+	// The saved access code cannot be decrypted.
+	ReasonCredentialUnreadable LinkReason = "credential_unreadable"
 )
 
 // LinkReasonOf maps an error of the printer connection to its code, or to
@@ -99,6 +116,12 @@ func LinkReasonOf(err error) LinkReason {
 	switch {
 	case err == nil:
 		return ReasonUnknown
+	case errors.Is(err, ErrCredentialUnreadable):
+		return ReasonCredentialUnreadable
+	case errors.Is(err, ErrSerialMismatch):
+		return ReasonSerialMismatch
+	case errors.Is(err, ErrEndpointUnverified):
+		return ReasonEndpointUnverified
 	case errors.Is(err, ErrTooManyClients):
 		return ReasonTooManyClients
 	case errors.Is(err, ErrUnauthorized):

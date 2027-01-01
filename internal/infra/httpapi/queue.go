@@ -233,9 +233,11 @@ func readStrict(w http.ResponseWriter, r *http.Request, in proto.Message, field,
 }
 
 // writeQueueProblem writes an error as a workfort.common.v1.Problem. One that
-// does not fit the state now has the code of the contract.
+// does not fit the state now, or refuses an access code, has the code of the
+// contract.
 func writeQueueProblem(w http.ResponseWriter, err error) {
 	var conflict *domain.QueueConflict
+	var refusal *domain.CredentialRefusal
 	out := &commonv1.Problem{}
 	if errors.As(err, &conflict) {
 		out.Type, out.Title, out.Status = errorTypePrefix+conflict.Code, http.StatusText(http.StatusConflict), http.StatusConflict
@@ -243,6 +245,9 @@ func writeQueueProblem(w http.ResponseWriter, err error) {
 	} else {
 		p := problem(err)
 		out.Type, out.Title, out.Status, out.Detail = p.Type, p.Title, int32(p.Status), p.Detail
+		if errors.As(err, &refusal) {
+			out.Code = refusal.Code
+		}
 	}
 	b, merr := protojson.MarshalOptions{UseProtoNames: true}.Marshal(out)
 	if merr != nil {

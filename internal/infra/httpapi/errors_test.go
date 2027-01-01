@@ -137,6 +137,11 @@ func TestProblemKinds(t *testing.T) {
 		context.DeadlineExceeded:      {http.StatusGatewayTimeout, "timeout"},
 		context.Canceled:              {http.StatusGatewayTimeout, "cancelled"},
 		domain.ErrRejected:            {http.StatusBadGateway, "rejected"},
+		domain.ErrCredentialRejected:  {http.StatusUnprocessableEntity, "auth_failed"},
+		domain.ErrPrinterMismatch:     {http.StatusConflict, "serial_mismatch"},
+		domain.ErrManagedByBridge:     {http.StatusConflict, "managed_by_bridge"},
+		domain.ErrPrinterUnreachable:  {http.StatusServiceUnavailable, "unreachable"},
+		domain.ErrNoSealingKey:        {http.StatusServiceUnavailable, "sealing_key_unconfigured"},
 	}
 	if len(errorKinds) != len(want) {
 		t.Errorf("errorKinds has %d entries, this test knows %d", len(errorKinds), len(want))

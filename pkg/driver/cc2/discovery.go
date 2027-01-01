@@ -2,9 +2,7 @@ package cc2
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"time"
 
 	"github.com/Work-Fort/Replicator/internal/infra/printer"
@@ -62,14 +60,7 @@ func ProbeHost(ctx context.Context, host string, o DiscoverOptions) (DiscoveredP
 		ctx, cancel = context.WithTimeout(ctx, DefaultProbeTimeout)
 		defer cancel()
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	if err == nil && len(ips) == 0 {
-		err = errors.New("no IPv4 address")
-	}
-	if err != nil {
-		return DiscoveredPrinter{}, fmt.Errorf("%w: %w", ErrEndpointUnverified, err)
-	}
-	p, err := printer.Probe(ctx, ips[0], o.Port)
+	p, err := printer.ProbeHost(ctx, host, o.Port)
 	if err != nil {
 		return DiscoveredPrinter{}, fmt.Errorf("%w: %w", ErrEndpointUnverified, err)
 	}

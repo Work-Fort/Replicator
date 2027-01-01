@@ -61,6 +61,8 @@ type Options struct {
 
 	MQTTPort int // default 1883
 	HTTPPort int // default 80
+	// DiscoveryPort is the UDP port VerifyEndpoint asks at, default DiscoveryPort.
+	DiscoveryPort int
 
 	ConnectTimeout      time.Duration // MQTT CONNECT, default 5s
 	RegistrationTimeout time.Duration // api_register round trip, default 3s

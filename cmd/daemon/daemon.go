@@ -49,6 +49,7 @@ import (
 	"github.com/Work-Fort/Replicator/internal/infra/localfs"
 	"github.com/Work-Fort/Replicator/internal/infra/oidcauth"
 	"github.com/Work-Fort/Replicator/internal/infra/printer"
+	"github.com/Work-Fort/Replicator/internal/infra/sealbox"
 	"github.com/Work-Fort/Replicator/internal/infra/sharkfin"
 	"github.com/Work-Fort/Replicator/internal/service"
 	"github.com/Work-Fort/Replicator/web"
@@ -119,6 +120,10 @@ func run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	sealingKey, err := config.SealingKey()
+	if err != nil {
+		return err
+	}
 	notify, err := config.Sharkfin()
 	if err != nil {
 		return err
@@ -144,6 +149,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		Host:            config.String(flags, "host"),
 		PrinterHTTPPort: config.K.Int(config.KeyHTTPPort),
 		AccessCode:      config.AccessCode(),
+		SealingKey:      sealingKey,
 		PrinterList:     config.String(flags, "printer-list"),
 		PrinterID:       config.PrinterID(),
 		StatePrinterID:  config.StatePrinterID,
@@ -188,6 +194,9 @@ type ServerConfig struct {
 	// AccessCode is the printer's access code. Empty: the one in
 	// ElegooSlicer's printer list. It is never logged.
 	AccessCode config.Secret
+	// SealingKey is the 32 bytes that access codes changed through the API are
+	// encrypted with. Empty: none can be changed, and one that was is not used.
+	SealingKey config.Secret
 	// PrinterList is the path of ElegooSlicer's printer_list.json. Empty:
 	// ElegooSlicer's own location.
 	PrinterList string
@@ -399,6 +408,19 @@ func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store domai
 	return artifacts, storage, nil
 }
 
+// openCredentials opens the access codes that were changed through the API.
+func openCredentials(cfg ServerConfig, store domain.CredentialStore, access *service.AccessControl, printers *service.PrinterRegistry, log *slog.Logger) (*service.CredentialService, error) {
+	out := service.CredentialConfig{Store: store, Auth: access, Printers: printers, Logger: log}
+	if cfg.SealingKey.Set() {
+		box, err := sealbox.New([]byte(cfg.SealingKey.Reveal()))
+		if err != nil {
+			return nil, err
+		}
+		out.Sealer = box // a nil *sealbox.Box in it would not be nil
+	}
+	return service.NewCredentialService(out), nil
+}
+
 // openQueue opens the print queues of all printers, and makes them safe after
 // an earlier run. driver moves the daemon's own printer; nil, as it is unless
 // actuation.enable is set: nothing here can start, control or stop a print, so
@@ -527,12 +549,21 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// The printer: one connection, shared by everything the daemon serves.
 	// Which printer is worked out before every dial, so a printer added in
 	// the slicer or an access code changed there is picked up.
-	link := printer.NewLink(func(ctx context.Context) (printer.Options, error) {
+	credentials, err := openCredentials(cfg, store, access, printers, log)
+	if err != nil {
+		return fmt.Errorf("the key of the saved access codes (credentials.sealing_key): %w", err)
+	}
+	// endpoint is the configured printer with an access code. The serial number of
+	// c counts where none is configured.
+	endpoint := func(ctx context.Context, c domain.PrinterCredential) (printer.Options, error) {
 		ep, err := service.ResolvePrinter(ctx, list, service.PrinterSettings{
-			Address: cfg.Host, AccessCode: cfg.AccessCode.Reveal(), SerialNumber: cfg.PrinterSerial.Reveal(),
+			Address: cfg.Host, AccessCode: c.AccessCode, SerialNumber: cfg.PrinterSerial.Reveal(),
 		})
 		if err != nil {
 			return printer.Options{}, err
+		}
+		if ep.SerialNumber == "" {
+			ep.SerialNumber = c.SerialNumber
 		}
 		opts := printer.OptionsFor(ep)
 		opts.Logger = log
@@ -542,7 +573,36 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 			cfg.PrinterOptions(&opts)
 		}
 		return opts, nil
+	}
+	link := printer.NewLink(func(ctx context.Context) (printer.Options, error) {
+		saved, err := credentials.Saved(ctx, primary)
+		if errors.Is(err, domain.ErrNotFound) {
+			return endpoint(ctx, domain.PrinterCredential{AccessCode: cfg.AccessCode.Reveal()})
+		}
+		if err != nil {
+			return printer.Options{}, err // never the configured one in its place
+		}
+		opts, err := endpoint(ctx, saved)
+		if err != nil {
+			return printer.Options{}, err
+		}
+		// It may never have been tried (force), and the address may lead to another
+		// device by now: it goes to nobody but the printer it is for.
+		if opts.SerialNumber == "" {
+			return printer.Options{}, domain.ErrEndpointUnverified
+		}
+		return printer.VerifyEndpoint(ctx, opts)
 	}, 0)
+	reload := make(chan struct{}, 1)
+	credentials.AddDirect(primary, service.DirectPrinter{
+		Prober: printer.Prober{Options: endpoint}, KnownSerial: link.KnownSerial,
+		Reload: func() {
+			select {
+			case reload <- struct{}{}:
+			default: // one that is still to come reads the new access code, too
+			}
+		},
+	})
 
 	// The print queues. Only they can get to move the printer, and only where
 	// the configuration says so.
@@ -655,9 +715,10 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// A quiet printer is read again well before its status gets too old.
 	refresh := max(maxAge/3, time.Second)
 	status := printer.NewStatusAdapter(link, refresh)
-	addErr := printers.Add(domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: status.Driver()}, feed)
+	addErr := printers.Add(domain.PrinterInfo{ID: primary, DisplayName: cfg.PrinterName, Driver: status.Driver(), Management: domain.ManagementDirect}, feed)
 	follow := []service.WatchConfig{cfg.Watch}
 	follow[0].Stream, follow[0].Observer, follow[0].OnStatus, follow[0].OnLink, follow[0].Logger = status, feed, feed.ObserveFrom, feed.SetLink, log
+	follow[0].Reload = reload
 	if mover != nil {
 		follow[0].OnStatus = func(gen uint64, st *domain.Status) {
 			feed.ObserveFrom(gen, st)
@@ -709,6 +770,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	api := httpapi.Config{
 		Version: cfg.Version, Printers: printers, PrinterID: primary, Feed: feed, Status: p, Canvas: p, Files: p, Notifier: cfg.Notifier != nil,
 		Spools: spools, JamFallback: jamFallback, Timelapses: timelapses, Lifetime: lifetime, Maintenance: maintenance,
+		Credentials: credentials,
 		Versions: service.NewDaemonVersionService(service.DaemonVersionsConfig{
 			Build: config.Build(cfg.Version), Link: feed, Printer: p,
 		}),

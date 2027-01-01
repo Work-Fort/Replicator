@@ -46,6 +46,10 @@ const (
 	// KeyAccessCode is the printer's access code, a secret. Empty: the one
 	// in ElegooSlicer's printer list.
 	KeyAccessCode = "access.code"
+	// KeySealingKey is the key that access codes changed through the API are
+	// encrypted with in the database: 32 random bytes in base64 or hex. A secret.
+	// Empty: none can be changed.
+	KeySealingKey = "credentials.sealing_key"
 	// KeyPrinterList is the path of ElegooSlicer's printer_list.json.
 	KeyPrinterList = "printer.list"
 	// KeySlicer is the ElegooSlicer executable.
@@ -206,7 +210,7 @@ const (
 
 // secretKeys are the keys that hold a secret. A file that sets one must not
 // be readable by anyone but its owner.
-var secretKeys = []string{KeyAccessCode, KeyOperatorToken, KeyStatusReaders, KeyArtifactClients, KeyQueueClients, KeyClients, KeySharkfinToken, KeyToken}
+var secretKeys = []string{KeyAccessCode, KeySealingKey, KeyOperatorToken, KeyStatusReaders, KeyArtifactClients, KeyQueueClients, KeyClients, KeySharkfinToken, KeyToken}
 
 // legacyEnv maps the environment variables that do not carry the REPLICATOR_ prefix
 // to their keys. They keep working beside the prefixed ones (REPLICATOR_SLICER),
@@ -221,7 +225,7 @@ var legacyEnv = map[string]string{
 
 // underscoreKeys are the keys with a "_" of their own, which the name of an
 // environment variable does not tell from a ".".
-var underscoreKeys = []string{KeySharkfinCACert, KeySharkfinClientCert, KeySharkfinClientKey, KeySharkfinScopeURL, KeyOIDCJWKSURL}
+var underscoreKeys = []string{KeySharkfinCACert, KeySharkfinClientCert, KeySharkfinClientKey, KeySharkfinScopeURL, KeyOIDCJWKSURL, KeySealingKey}
 
 // envKey is the key of a REPLICATOR_* variable, given without the prefix.
 func envKey(name string) string {
