@@ -1,18 +1,22 @@
 // The contract's values in words. A value that this build doesn't know reads
 // like UNSPECIFIED, and never as connected or current.
-import { ArtifactKind, JobStatus, LinkPhase, ObservationFreshness, PrinterDriver, PrinterState } from '@workfort/proto';
+import { ArtifactKind, JobStatus, PrinterDriver, PrinterState } from '@workfort/proto';
+import { copy } from './copy';
 
 // Not `default`: it is the accent, which may be green and look like all is well.
 export type Color = 'error' | 'warning' | 'caution' | 'success' | 'info';
 export interface Label {
   text: string;
-  color: Color;
+  /** None is grey. */
+  color?: Color;
 }
 
 export function driverLabel(driver: PrinterDriver): string {
   switch (driver) {
     case PrinterDriver.ELEGOO_CC2:
       return 'Elegoo Centauri Carbon 2';
+    case PrinterDriver.BAMBU_LAN:
+      return 'Bambu Lab';
     case PrinterDriver.FAKE:
       return 'Simulated printer';
     default:
@@ -20,38 +24,23 @@ export function driverLabel(driver: PrinterDriver): string {
   }
 }
 
-export function linkLabel(phase: LinkPhase | undefined): Label {
-  switch (phase) {
-    case LinkPhase.UP:
-      return { text: 'Connected', color: 'success' };
-    case LinkPhase.CONNECTING:
-      return { text: 'Connecting', color: 'info' };
-    default:
-      return { text: 'Disconnected', color: 'error' };
-  }
-}
-
-export function freshnessLabel(freshness: ObservationFreshness): Label {
-  switch (freshness) {
-    case ObservationFreshness.FRESH:
-      return { text: 'Live', color: 'success' };
-    case ObservationFreshness.STALE:
-      return { text: 'Stale', color: 'warning' };
-    default:
-      return { text: 'Unavailable', color: 'caution' };
-  }
+/** What a unit of spools is called, by its number from 0, when the printer gives it no name. */
+export function unitLabel(driver: PrinterDriver | undefined, unitId: number): string {
+  const words = copy.printer;
+  const kind = driver === PrinterDriver.ELEGOO_CC2 ? words.unitElegoo : driver === PrinterDriver.BAMBU_LAN ? words.unitBambu : words.unit;
+  return `${kind} ${unitId + 1}`;
 }
 
 export function stateLabel(state: PrinterState): Label {
   switch (state) {
     case PrinterState.IDLE:
-      return { text: 'Idle', color: 'info' };
+      return { text: 'Ready', color: 'success' };
     case PrinterState.PREPARING:
       return { text: 'Preparing', color: 'info' };
     case PrinterState.PRINTING:
       return { text: 'Printing', color: 'info' };
     case PrinterState.PAUSED:
-      return { text: 'Paused', color: 'warning' };
+      return { text: 'Paused', color: 'caution' };
     case PrinterState.COMPLETED:
       return { text: 'Completed', color: 'success' };
     case PrinterState.STOPPED:
@@ -59,7 +48,7 @@ export function stateLabel(state: PrinterState): Label {
     case PrinterState.ERROR:
       return { text: 'Error', color: 'error' };
     case PrinterState.OFFLINE:
-      return { text: 'Offline', color: 'error' };
+      return { text: 'Offline' };
     default:
       return { text: 'Unknown', color: 'caution' };
   }

@@ -140,7 +140,7 @@ export function Thumbnail(props: { client: Client; stills: Stills; file: Artifac
       return () => left.abort();
     },
   );
-  const note = () => (props.file === null ? copy.printers.noPreview : failed() && !picture() ? failure(failed()!) : undefined);
+  const note = () => (props.file === null ? copy.live.noPreview : failed() && !picture() ? failure(failed()!) : undefined);
   return (
     <div
       data-thumbnail

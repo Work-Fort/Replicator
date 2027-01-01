@@ -14,7 +14,7 @@
     "@solidjs/web": "^2.0.5",
     "@voidable/model-viewer": "0.86.0",
     "@voidable/ui": "0.86.0",
-    "@workfort/proto": "0.166.0",
+    "@workfort/proto": "0.199.0",
     "lit": "^3.3.0",
     "solid-js": "^2.0.5"
   },

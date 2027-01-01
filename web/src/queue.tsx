@@ -9,7 +9,7 @@ import { moment } from './format';
 import { createFiles, JobNotice } from './jobs';
 import { jobLabel } from './labels';
 import { Preview } from './preview';
-import { Progress } from './printers';
+import { Progress } from './progress';
 import { createList, createQuery, createSeen } from './query';
 import { AddDialog, CancelDialog, ConfirmDialog, JobDialog, ReconcileDialog, ReorderDialog, StopDialog } from './queue-dialogs';
 import { Thumbnail, type Stills } from './thumbnail';

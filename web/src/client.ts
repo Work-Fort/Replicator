@@ -13,6 +13,8 @@ import {
   JobStatus,
   ListArtifactsResponseSchema,
   ListPrintersResponseSchema,
+  MarkMaintenanceDoneResponseSchema,
+  PrinterStatsResponseSchema,
   PrinterStatusResponseSchema,
   PrintJobResponseSchema,
   ReconcileDispatchUnknownRequestSchema,
@@ -22,8 +24,11 @@ import {
   ResumeJobRequestSchema,
   StorageUsageSchema,
   toWireJson,
+  UpdatePrinterCredentialsRequestSchema,
+  UpdatePrinterCredentialsResponseSchema,
   type Artifact,
   type ConfirmationChallenge,
+  type PrinterStatsResponse,
   type PrinterStatus,
   type PrinterSummary,
   type PrintJob,
@@ -31,11 +36,15 @@ import {
 } from '@workfort/proto';
 
 /**
- * An answer that isn't the one asked for, with status 0 when none came. It
- * says nothing else on purpose: a message could hold a signed link.
+ * An answer that isn't the one asked for, with status 0 when none came, and the
+ * service's code for the reason if it gave one. It says nothing else on purpose:
+ * a message could hold a signed link.
  */
 export class RequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly code = '',
+  ) {
     super(`request failed (${status})`);
     this.name = 'RequestError';
   }
@@ -54,6 +63,10 @@ export const BUCKETS_PAGE = 50;
 const LARGEST_PAGE = 200;
 /** Longer than an answer takes; a request that hangs is a lost connection. */
 const TIMEOUT = 15_000;
+/** The service tries a new access code at the printer first, for up to 50 seconds. */
+const CREDENTIALS_TIMEOUT = 60_000;
+/** How many requests go out at once when every printer is asked. */
+const ASKED = 8;
 
 export type Client = ReturnType<typeof createClient>;
 
@@ -73,6 +86,12 @@ export interface NewJob {
   bedType: string;
   bedLeveling: boolean;
   timelapse: boolean;
+}
+
+/** A printer, and what it does now. */
+export interface FleetPrinter {
+  summary: PrinterSummary;
+  status: PrinterStatus | undefined;
 }
 
 /** The jobs that wait, in their order, and the version of the queue that has them so. */
@@ -96,6 +115,7 @@ export function createClient(apiBase: string) {
   async function send<T>(method: string, path: string, read: (r: Response) => T | Promise<T>, signal: AbortSignal, body?: unknown): Promise<T> {
     const json = body !== undefined && !(body instanceof FormData);
     let status = 0;
+    let code = '';
     try {
       const response = await fetch(base + path, {
         method,
@@ -108,10 +128,11 @@ export function createClient(apiBase: string) {
       });
       status = response.status;
       if (response.ok) return await read(response);
+      code = problemCode(await response.json());
     } catch {
       // The reason may quote the answer, so it goes no further.
     }
-    throw new RequestError(status);
+    throw new RequestError(status, code);
   }
 
   const within = (signal?: AbortSignal) => {
@@ -152,19 +173,70 @@ export function createClient(apiBase: string) {
     return answer.artifact;
   }
 
+  async function allPrinters(signal: AbortSignal): Promise<PrinterSummary[]> {
+    const all: PrinterSummary[] = [];
+    let token = '';
+    do {
+      const m = await call(ListPrintersResponseSchema, paged('/printers', LARGEST_PAGE, token), signal);
+      all.push(...m.printers);
+      // The same page again and again would never end.
+      if (m.nextPageToken && m.nextPageToken === token) throw new RequestError(0);
+      token = m.nextPageToken;
+    } while (token);
+    return all;
+  }
+
+  /** Every job of a printer that waits: a new order has to name them all. */
+  async function waiting(printer: string, signal: AbortSignal): Promise<Waiting> {
+    const jobs: PrintJob[] = [];
+    let version: bigint | undefined;
+    let token = '';
+    do {
+      const m = await jobsPage(printer, LARGEST_PAGE, token, signal);
+      for (const job of m.jobs) {
+        // Between two pages the queue may have changed.
+        if (job.queueVersion !== (version ??= job.queueVersion)) throw new RequestError(409);
+        if (isWaiting(job)) jobs.push(job);
+      }
+      // Those that ended come after the queue.
+      token = m.jobs.at(-1)?.position ? m.nextPageToken : '';
+    } while (token);
+    return { version: version ?? 0n, jobs };
+  }
+
   return {
     /** Every printer that the caller may read, to choose one from. */
-    async allPrinters(signal: AbortSignal): Promise<PrinterSummary[]> {
-      const all: PrinterSummary[] = [];
-      let token = '';
-      do {
-        const m = await call(ListPrintersResponseSchema, paged('/printers', LARGEST_PAGE, token), signal);
-        all.push(...m.printers);
-        token = m.nextPageToken;
-      } while (token);
-      return all;
+    allPrinters,
+    /** Every printer with what it does now, which is undefined where that can't be read. */
+    async fleet(signal: AbortSignal): Promise<FleetPrinter[]> {
+      const all = await allPrinters(signal);
+      return each(all, async (summary) => ({ summary, status: await status(summary.printerId, signal).catch(() => undefined) }));
+    },
+    /** How many jobs wait at these printers together, or undefined when no queue can be read. */
+    async waitingAt(printers: PrinterSummary[], signal: AbortSignal): Promise<number | undefined> {
+      const counts = await each(printers, (p) => waiting(p.printerId, signal).then((w) => w.jobs.length, () => undefined));
+      const known = counts.filter((n) => n !== undefined);
+      return known.length > 0 ? known.reduce((sum, n) => sum + n, 0) : undefined;
     },
     status,
+    /** What a printer has done, by the days of the viewer's time zone. */
+    stats(printer: string, signal?: AbortSignal): Promise<PrinterStatsResponse> {
+      const q = new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      return call(PrinterStatsResponseSchema, `/printers/${encodeURIComponent(printer)}/stats?${q}`, signal);
+    },
+    async maintenanceDone(printer: string, task: string): Promise<void> {
+      await call(MarkMaintenanceDoneResponseSchema, `/printers/${encodeURIComponent(printer)}/maintenance/${encodeURIComponent(task)}/done`, undefined, {});
+    },
+    /**
+     * Changes the access code of a printer that Replicator itself connects to, and
+     * of no other. The code is secret: never log it. `force` saves it also when
+     * the printer is unreachable.
+     */
+    async updateAccessCode(printer: string, accessCode: string, force: boolean): Promise<void> {
+      const body = toWireJson(UpdatePrinterCredentialsRequestSchema, create(UpdatePrinterCredentialsRequestSchema, { accessCode, force }));
+      const read = async (r: Response) => void fromWireJson(UpdatePrinterCredentialsResponseSchema, (await r.json()) as never);
+      await send('POST', `/printers/${encodeURIComponent(printer)}/credentials`, read, AbortSignal.timeout(CREDENTIALS_TIMEOUT), body);
+    },
     /** The jobs of a printer: its queue, then those that ended. */
     async jobs(printer: string, token: string, signal: AbortSignal): Promise<Page<PrintJob>> {
       const m = await jobsPage(printer, JOBS_PAGE, token, signal);
@@ -175,23 +247,7 @@ export function createClient(apiBase: string) {
       if (!job) throw new RequestError(502);
       return job;
     },
-    /** Every job of a printer that waits: a new order has to name them all. */
-    async waiting(printer: string, signal: AbortSignal): Promise<Waiting> {
-      const jobs: PrintJob[] = [];
-      let version: bigint | undefined;
-      let token = '';
-      do {
-        const m = await jobsPage(printer, LARGEST_PAGE, token, signal);
-        for (const job of m.jobs) {
-          // Between two pages the queue may have changed.
-          if (job.queueVersion !== (version ??= job.queueVersion)) throw new RequestError(409);
-          if (isWaiting(job)) jobs.push(job);
-        }
-        // Those that ended come after the queue.
-        token = m.jobs.at(-1)?.position ? m.nextPageToken : '';
-      } while (token);
-      return { version: version ?? 0n, jobs };
-    },
+    waiting,
     async enqueue(printer: string, { printable, source, bedType, bedLeveling, timelapse }: NewJob): Promise<void> {
       const job = create(EnqueueJobRequestSchema, {
         printableArtifactId: printable,
@@ -312,6 +368,23 @@ export function createClient(apiBase: string) {
       return name;
     },
   };
+}
+
+/** The code of a problem, and nothing that isn't one. */
+function problemCode(problem: unknown): string {
+  const code = (problem as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : '';
+}
+
+/** Does `work` for each item, a few at once, and keeps their order. */
+async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const done = new Array<R>(items.length);
+  let next = 0;
+  const run = async () => {
+    for (let i = next++; i < items.length; i = next++) done[i] = await work(items[i]!);
+  };
+  await Promise.all(Array.from({ length: Math.min(ASKED, items.length) }, run));
+  return done;
 }
 
 /** Reads a file directly from the storage, without anything that says who asks. */

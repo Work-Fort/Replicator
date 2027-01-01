@@ -33,7 +33,7 @@ const press = (name: string, within?: Element) => {
   return settle();
 };
 /** What sits on a line of controls: a menu counts as one. */
-const lines = () => [...el.querySelectorAll('void-actions, void-toolbar, void-nav-links, void-dialog-actions, void-alert-actions')].map((line) => [...line.children].map((c) => c.textContent!.replace(/\s+/g, ' ').trim()));
+const lines = () => [...el.querySelectorAll('void-actions, void-toolbar, void-nav-links, void-dialog-actions, void-alert-actions')].map((line) => [...line.children].map((c) => (c.querySelector('[data-section]') ?? c).textContent!.replace(/\s+/g, ' ').trim()));
 const menu = (within: Element) => [...within.querySelectorAll('void-dropdown-menu void-dropdown-menu-content > void-dropdown-menu-item')];
 const choose = (name: string, within: Element) => {
   menu(within)
@@ -48,18 +48,15 @@ const change = (target: Element, detail: object) => {
 };
 const dialog = () => el.querySelector('void-dialog')!;
 const card = (title: string) => [...el.querySelectorAll('void-card')].find((c) => c.querySelector('void-card-title')!.textContent === title)!;
-/** The printer in view, which has to be this one. */
+/** The printer whose page is open, which has to be this one. */
 const shown = (name: string) => {
   const [view, ...more] = el.querySelectorAll('[data-printer]');
   expect([view?.getAttribute('aria-label'), more.length]).toEqual([name, 0]);
-  // It is said once: by the picker, or by a heading when there is nothing to pick.
-  const picked = [...bar().querySelectorAll('option')].filter((o) => o.selected);
-  expect([...picked, ...el.querySelectorAll('h2, h3, h4')].map((h) => h.textContent).filter((said) => said === name)).toEqual([name]);
   return view!;
 };
-/** The line above the print: which printer, its state and its model. */
-const bar = () => el.querySelector('[data-bar]')!;
-const picker = () => el.querySelector('[data-bar] void-select, void-section-head void-select')!;
+/** The large view of what printer a makes. */
+const LIVE = '/printers/a/live';
+const picker = () => el.querySelector('void-section-head void-select')!;
 const fields = (within: Element) => Object.fromEntries([...within.querySelectorAll('dl > div')].map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!.textContent]));
 /** The states said there, each as a dot and a word. */
 const stateWords = (within: Element) => [...within.querySelectorAll('void-state')].map((b) => b.textContent);
@@ -138,91 +135,63 @@ it('has no em dash in its words', () => {
 });
 
 describe('printers', () => {
-  it('shows a printer that prints', async () => {
+  it('shows a print large, with the way back and no control of it', async () => {
     one({
-      nozzle_temp: { current_c: 219.6, target_c: 220 },
+      nozzle_temp: { current_c: 180.4, target_c: 220 },
       bed_temp: { current_c: 60 },
       progress: { job_name: 'bracket', percent: 42, current_layer: 12, total_layers: 100, elapsed_seconds: '3723', remaining_seconds: '59' },
       exception_codes: [103, 7],
     });
-    await open();
+    await open(LIVE);
     const view = shown('Printer a');
-    expect(text()).not.toContain('Status view only.');
-    expect(text(bar())).toContain('Elegoo Centauri Carbon 2');
-    // One badge while all is well.
-    expect(stateWords(bar())).toEqual(['Printing']);
-    expect(heat(view)).toEqual(['Nozzle 219.6° 220°C', 'Bed 60°C']);
+    expect([...view.querySelectorAll('header a')].map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['Printer a', '/forts/home/replicator/printers/a'],
+    ]);
+    expect(stateWords(view)).toEqual(['Printing']);
+    expect(heat(view)).toEqual(['Nozzle 180° 220°', 'Bed 60°']);
     expect(view.querySelector('h2')!.textContent).toBe('bracket');
     expect((view.querySelector('void-progress') as HTMLElement & { value: number }).value).toBe(42);
     expect(text(view.querySelector('[data-stage]')!)).toContain('42%');
-    expect(text(view)).toContain('Layer 12 / 100 · 42% · 1h 02m elapsed · 59s left');
+    expect(text(view)).toContain('Layer 12 of 100 · 42% · 1 h 02 min elapsed · 59 s left');
     expect(view.querySelector('void-alert')!.textContent).toBe('Alerts: 103, 7');
-    expect(asked('/v1/printers?')[0]!.url).toContain('page_size=200');
-  });
-
-  it.each(['IDLE', 'COMPLETED'])('says at %s that the bed may not be clear', async (state) => {
-    one({ state: `PRINTER_STATE_${state}` });
-    await open();
-    expect(text(shown('Printer a'))).toContain('Idle or completed status does not mean the print bed is clear.');
-  });
-
-  it('shows the last readings of a printer that is offline as old', async () => {
-    one(down({ freshness: 'OBSERVATION_FRESHNESS_STALE', nozzle_temp: { current_c: 200 } }));
-    await open();
-    expect(stateWords(bar())).toEqual(['Offline']);
-    expect(text(shown('Printer a'))).toContain('Printer is disconnected. Showing the last recorded readings.');
-    expect(text(shown('Printer a'))).not.toContain(copy.printers.unavailableNotice);
-    expect(heat(shown('Printer a'))).toEqual(['Nozzle 200°C']);
-    expect(text(shown('Printer a'))).toContain('Link reason: timeout');
-    expect(text(shown('Printer a'))).toContain('Last updated Dec 30, 2026');
-  });
-
-  it('says when a printer never sent readings', async () => {
-    one(down({ freshness: 'OBSERVATION_FRESHNESS_UNAVAILABLE', observed_at: undefined }));
-    await open();
-    expect(stateWords(bar())).toEqual(['Offline']);
-    expect(text(shown('Printer a'))).toContain('No readings received from this printer yet.');
-    expect(text(shown('Printer a'))).not.toContain(copy.printers.offlineNotice);
-    expect(heat(shown('Printer a'))).toEqual([]);
-    expect(text(shown('Printer a'))).not.toContain('Last updated');
+    expect(view.querySelector('void-select, void-button')).toBeNull();
+    // What it has done isn't here, so it isn't asked for.
+    expect(asked('/v1/printers/a/stats')).toEqual([]);
   });
 
   it('shows every printer state as a void-state, a dot and a word, and never as a badge', async () => {
     for (const [state, label, color] of [
-      ['IDLE', 'Idle', 'info'],
+      ['IDLE', 'Ready', 'success'],
       ['PREPARING', 'Preparing', 'info'],
       ['PRINTING', 'Printing', 'info'],
-      ['PAUSED', 'Paused', 'warning'],
+      ['PAUSED', 'Paused', 'caution'],
       ['COMPLETED', 'Completed', 'success'],
       ['STOPPED', 'Stopped', 'caution'],
       ['ERROR', 'Error', 'error'],
-      ['OFFLINE', 'Offline', 'error'],
+      ['OFFLINE', 'Offline', null],
+      ['NEW', 'Unknown', 'caution'],
     ]) {
       one({ state: `PRINTER_STATE_${state}` });
-      await open();
-      expect([...bar().querySelectorAll('void-state')].map((s) => [s.textContent, s.getAttribute('color')])).toEqual([[label, color]]);
-      expect(el.querySelector('void-badge')).toBeNull();
-      unmount(el);
+      for (const route of ['', '/printers/a']) {
+        await open(route);
+        expect([...el.querySelectorAll('.rp-main void-state')].map((s) => [s.textContent, s.getAttribute('color')])).toEqual([[label, color]]);
+        expect(el.querySelector('void-badge')).toBeNull();
+        unmount(el);
+      }
     }
-  });
-
-  it('never takes values that it does not know for current ones', async () => {
-    one({ link: { phase: 'LINK_PHASE_NEW' }, freshness: 'OBSERVATION_FRESHNESS_NEW', state: 'PRINTER_STATE_NEW', driver: 'PRINTER_DRIVER_NEW' });
-    await open();
-    expect(stateWords(bar())).toEqual(['Unknown', 'Disconnected', 'Unavailable']);
   });
 
   it('drops a status that it can no longer read, and keeps asking', async () => {
     one();
-    await open();
-    expect(stateWords(bar())).toEqual(['Printing']);
+    await open(LIVE);
+    expect(stateWords(shown('Printer a'))).toEqual(['Printing']);
     answer = () => new TypeError('offline');
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(stateWords(bar())).toEqual([]);
+    expect(stateWords(shown('Printer a'))).toEqual([]);
     expect(text(shown('Printer a'))).toContain('Could not load printers.');
     one();
     await press('Try again');
-    expect(stateWords(bar())).toEqual(['Printing']);
+    expect(stateWords(shown('Printer a'))).toEqual(['Printing']);
   });
 
   describe('of a print', () => {
@@ -248,12 +217,12 @@ describe('printers', () => {
       });
     const viewer = () => el.querySelector('void-model-viewer') as (HTMLElement & { model: Blob }) | null;
 
-    it('renders Voidable 3D model viewer for active prints and hides empty placeholder rows on idle and offline printers', async () => {
+    it('renders Voidable 3D model viewer for active prints and none on idle and offline printers', async () => {
       const files = { stl: file('stl', 'MODEL_STL', { filename: 'bracket.stl' }), next: file('next', 'MODEL_3MF') };
       fleet([job('DISPATCHING', 'next'), job('PRINTING', 'stl'), job('QUEUED', 'next')], files);
-      await open();
+      await open(LIVE);
       // Only the printer in view is asked for its jobs, and only the files of that print are read.
-      expect(calls.filter((c) => c.url.includes('/jobs')).map((c) => [c.method, c.url])).toEqual([['GET', `${BASE}/v1/printers/a/jobs?page_size=50`]]);
+      expect(calls.filter((c) => c.url.includes('/jobs?page_size=50')).map((c) => [c.method, c.url])).toEqual([['GET', `${BASE}/v1/printers/a/jobs?page_size=50`]]);
       expect(calls.filter((c) => c.url.includes('/artifacts/')).map((c) => [c.url, c.body])).toEqual([
         [`${BASE}/v1/artifacts/art_g`, undefined],
         [`${BASE}/v1/artifacts/stl`, undefined],
@@ -274,20 +243,9 @@ describe('printers', () => {
       await settle();
       expect(text(print)).not.toContain('Loading 3D preview...');
       expect(text(print)).toContain('42%');
-      expect(text(print)).toContain('Layer 84 / 200 · 1h 00m elapsed · 1h 23m left');
+      expect(text(print)).toContain('Layer 84 of 200 · 1 h elapsed · 1 h 23 min left');
       expect((print.querySelector('void-progress') as HTMLElement & { value: number }).value).toBe(42);
-      expect(heat(print)).toEqual(['Nozzle 219.8° 220°C', 'Bed 60° 60°C']);
-
-      for (const id of ['b', 'c']) {
-        await change(picker(), { value: id });
-        const calm = shown(`Printer ${id}`);
-        expect(calm.querySelector('void-model-viewer, void-progress, [data-stage], void-alert')).toBeNull();
-        for (const word of ['Job', 'Progress', 'Layer', 'elapsed', 'left', 'Alerts', 'Chamber']) expect(text(calm)).not.toContain(word);
-        expect(heat(calm)).toEqual(id === 'b' ? ['Nozzle 24.5°C'] : []);
-        expect(el.querySelector('dl, void-description-list')).toBeNull();
-        expect(text()).not.toContain('—');
-      }
-      await change(picker(), { value: 'a' });
+      expect(heat(print)).toEqual(['Nozzle 220°', 'Bed 60°']);
 
       // The view is left alone while the numbers beside it go on.
       const before = viewer();
@@ -300,6 +258,15 @@ describe('printers', () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(viewer()!.getAttribute('format')).toBe('3mf');
       expect(el.innerHTML).not.toContain('secret');
+      unmount(el);
+
+      for (const id of ['b', 'c']) {
+        await open(`/printers/${id}/live`);
+        const calm = shown(`Printer ${id}`);
+        expect(text(calm)).toContain('Nothing is printing');
+        expect(calm.querySelector('void-model-viewer, void-progress, [data-stage], [data-heat], void-alert')).toBeNull();
+        unmount(el);
+      }
     });
 
     it('tracks live layer progress, scrubs every layer on one upright slider, and returns to live with Current progress', async () => {
@@ -312,11 +279,11 @@ describe('printers', () => {
       const mark = () => el.querySelector('[data-live]')?.getAttribute('data-live');
       /** Checks what is looked at, and that the way back is there only away from the print, which is `live`. */
       const looksAt = (n: number, live?: number) => {
-        expect([slider().value, readout()]).toEqual([n, `${n} / 200`]);
+        expect([slider().value, readout()]).toEqual([n, `Layer ${n} of 200`]);
         expect([back().length, mark()]).toEqual(live === undefined ? [0, undefined] : [1, String(live)]);
       };
       at(84);
-      await open();
+      await open(LIVE);
       // One slider, stood upright, and no box to check.
       expect([el.querySelectorAll('void-slider').length, el.querySelector('void-checkbox')]).toEqual([1, null]);
       expect(slider().getAttribute('style')).toContain('rotate(-90deg)');
@@ -338,7 +305,7 @@ describe('printers', () => {
       at(96);
       await poll();
       looksAt(30, 96);
-      expect(text(shown('Printer a'))).toContain('Layer 96 / 200');
+      expect(text(shown('Printer a'))).toContain('Layer 96 of 200');
       for (let n = 1; n <= 200; n++) {
         slider().dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value: n } }));
         await settle();
@@ -383,7 +350,7 @@ describe('printers', () => {
 
       // Without a number of layers it goes by percent.
       at(undefined, { total_layers: undefined });
-      await open();
+      await open(LIVE);
       expect([slider().min, slider().max, slider().value, readout()]).toEqual([0, 100, 42, '42%']);
       await change(slider(), { value: 0 });
       expect([back().length, mark(), readout()]).toEqual([1, '42', '0%']);
@@ -407,7 +374,7 @@ describe('printers', () => {
       // The G-code leads, also when there is a model. The time is never the height: 42% here is not layer 90.
       const both = [job('PRINTING', 'stl')];
       say(both, { current_layer: 90 });
-      await open();
+      await open(LIVE);
       const view = viewer()!;
       expect([view.getAttribute('format'), view.getAttribute('aria-label')]).toEqual(['gcode', 'bracket.gcode']);
       await load({ layers });
@@ -419,7 +386,7 @@ describe('printers', () => {
       expect(built()).toBe(String(layers[90]));
       for (const n of [1, 137, 200]) {
         await change(slider(), { value: n });
-        expect([built(), readout()]).toEqual([String(layers[n - 1]), `${n} / 200`]);
+        expect([built(), readout()]).toEqual([String(layers[n - 1]), `Layer ${n} of 200`]);
       }
       await press('Current progress');
       expect(built()).toBe(String(layers[90]));
@@ -432,27 +399,27 @@ describe('printers', () => {
 
       // The file says how many layers there are when the printer doesn't.
       say([job('PRINTING')], { current_layer: 50, total_layers: undefined });
-      await open();
+      await open(LIVE);
       expect(built()).toBeNull();
       await load({ layers });
-      expect([built(), readout(), slider().min, slider().max]).toEqual([String(layers[49]), '50 / 200', 1, 200]);
+      expect([built(), readout(), slider().min, slider().max]).toEqual([String(layers[49]), 'Layer 50 of 200', 1, 200]);
       unmount(el);
 
       // Without a layer from the printer nothing is cut, and no layer is named, until the user picks one.
       say([job('PRINTING')], { current_layer: undefined, total_layers: undefined });
-      await open();
+      await open(LIVE);
       // A percentage that was picked while the file loads is not taken for a layer.
       await change(slider(), { value: 60 });
       await load({ layers });
       expect([built(), readout()]).toEqual([null, '42%']);
       await change(slider(), { value: 10 });
-      expect([built(), readout()]).toEqual([String(layers[9]), '10 / 200']);
+      expect([built(), readout()]).toEqual([String(layers[9]), 'Layer 10 of 200']);
       unmount(el);
 
       // A model has no layers of its own: it goes by the share of them.
       delete (files as Record<string, object>).art_g;
       say(both, { current_layer: 50, percent: 77 });
-      await open();
+      await open(LIVE);
       const solid = viewer()!;
       expect(solid.getAttribute('format')).toBe('stl');
       await load();
@@ -475,7 +442,7 @@ describe('printers', () => {
 
     it('gives the model a stage without any control or text of the job in it', async () => {
       fleet([job('PRINTING', 'stl')], { stl: file('stl', 'MODEL_STL') });
-      await open();
+      await open(LIVE);
       const view = shown('Printer a');
       const stage = view.querySelector('[data-stage]')!;
       viewer()!.dispatchEvent(new CustomEvent('void-load'));
@@ -485,9 +452,9 @@ describe('printers', () => {
       // Nor do the stage and the controls share a box.
       expect(stage.closest('void-card')).toBeNull();
       await change(view.querySelector('void-slider')!, { value: 150 });
-      expect(view.querySelector('output')!.textContent).toBe('150 / 200');
+      expect(view.querySelector('output')!.textContent).toBe('Layer 150 of 200');
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(view.querySelector('output')!.textContent).toBe('150 / 200');
+      expect(view.querySelector('output')!.textContent).toBe('Layer 150 of 200');
       expect(calls.filter((c) => c.method !== 'GET' && !c.url.includes('/download-link'))).toEqual([]);
     });
 
@@ -495,7 +462,7 @@ describe('printers', () => {
       const odd = { g: file('g', 'NEW') };
       for (const jobs of [[], [job('PRINTING')], [job('PRINTING', 'g')], [job('PRINTING', 'gone')], [job('QUEUED', 'g')]]) {
         fleet(jobs, odd);
-        await open();
+        await open(LIVE);
         const stage = shown('Printer a').querySelector('[data-stage]')!;
         expect(viewer()).toBeNull();
         expect(text(stage)).toContain('42%');
@@ -504,7 +471,7 @@ describe('printers', () => {
         unmount(el);
       }
       fleet([job('PRINTING', 'stl')], { stl: file('stl', 'MODEL_STL') });
-      await open();
+      await open(LIVE);
       viewer()!.dispatchEvent(new CustomEvent('void-error', { detail: { code: 'WEBGL_UNAVAILABLE' } }));
       await settle();
       expect(viewer()).toBeNull();
@@ -512,36 +479,6 @@ describe('printers', () => {
       expect(text(shown('Printer a'))).toContain('Could not load preview.');
       expect(text(shown('Printer a'))).not.toContain('No 3D model attached');
     });
-  });
-
-  it('refreshes the printer in view and the list, and keeps the choice of the user', async () => {
-    let all = ['a', 'b'];
-    answer = (c) => {
-      const id = /printers\/(.)\/status/.exec(c.url)?.[1];
-      if (id) return status(id, id === 'a' ? {} : { state: 'PRINTER_STATE_IDLE' });
-      if (c.url.includes('/jobs')) return {};
-      // The printers may come in more than one page.
-      if (c.url.includes('page_token=t2')) return { printers: all.slice(1).map((p) => summary(p)) };
-      return { printers: all.slice(0, 1).map((p) => summary(p)), next_page_token: 't2' };
-    };
-    await open();
-    expect([...picker().querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Printer a', 'Printer b']);
-    await change(picker(), { value: 'b' });
-    const before = shown('Printer b');
-    calls = [];
-    await press('Refresh');
-    expect(shown('Printer b')).toBe(before);
-    expect(asked('/v1/printers?')).toHaveLength(2);
-    expect(asked('/v1/printers/b/status')).toHaveLength(1);
-    expect(asked('/v1/printers/a/status')).toHaveLength(0);
-    // Only the printer in view is asked, again and again.
-    calls = [];
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(calls.map((c) => c.url)).toEqual(Array(2).fill(`${BASE}/v1/printers/b/status`));
-    // Its printer is gone.
-    all = ['a', 'c'];
-    await press('Refresh');
-    shown('Printer a');
   });
 
   it('says when there are none, or they cannot be read', async () => {
@@ -555,7 +492,7 @@ describe('printers', () => {
   });
 });
 
-it('selects between multiple printers on Active prints with full-width 3D stage and renders thumbnail rows on Queue', async () => {
+it('renders thumbnail rows on Queue, a few at a time', async () => {
   const names = { stl: 'bracket.stl', two: 'hinge.stl', odd: 'broken.stl' };
   const files: Record<string, object> = Object.fromEntries(Object.entries(names).map(([id, filename]) => [id, file(id, 'MODEL_STL', { filename })]));
   const job = (id: string, state: string, position: number, source?: string) => ({
@@ -594,25 +531,9 @@ it('selects between multiple printers on Active prints with full-width 3D stage 
   const row = (id: string) => el.querySelector(`[data-job="${id}"]`)!;
   const picture = (id: string) => row(id).querySelector('[data-thumbnail] img');
 
-  // Active prints: the first printer that prints, not the first of all.
   await open();
-  expect([...el.querySelectorAll('nav a')].map((a) => a.textContent)).toEqual(['Active prints', 'Queue', 'Files', 'Storage']);
-  // The tab names the view, and nothing below it does so again.
-  expect([...el.querySelectorAll('h2, h3, h4')].map((h) => h.textContent)).toEqual(['bracket']);
-  expect([...bar().querySelectorAll('void-select, void-state, void-button')].map((c) => c.localName)).toEqual(['void-select', 'void-state', 'void-button']);
-  expect([stateWords(bar()), text(bar())]).toEqual([['Printing'], expect.stringContaining('Elegoo Centauri Carbon 2')]);
-  expect(picker().getAttribute('aria-label')).toBe('Printer');
-  expect(picker().querySelector('select')!.value).toBe('b');
-  expect(shown('Printer b').querySelector('[data-stage] void-model-viewer')!.getAttribute('aria-label')).toBe('bracket.stl');
-  expect(el.querySelector('[data-scrubber] output')!.textContent).toBe('84 / 200');
-  // The queue isn't here.
+  expect([...el.querySelectorAll('nav [data-section]')].map((a) => a.textContent)).toEqual(['Printers', 'Queue', 'Files', 'Storage']);
   expect(el.querySelector('[data-job], [data-thumbnail]')).toBeNull();
-
-  await change(picker(), { value: 'c' });
-  expect(stateWords(bar())).toEqual(['Paused']);
-  expect(el.querySelector('[data-scrubber] output')!.textContent).toBe('5 / 50');
-  await change(picker(), { value: 'a' });
-  expect(shown('Printer a').querySelector('[data-stage], [data-scrubber]')).toBeNull();
 
   // Queue: rows with pictures, and no stage.
   (el.querySelectorAll('nav a')[1] as HTMLElement).click();
@@ -674,13 +595,13 @@ it('selects between multiple printers on Active prints with full-width 3D stage 
 
 it('enforces at most 4 controls per action bar and routes secondary file actions through overflow menu', async () => {
   const check = () => {
-    expect(lines().length).toBeGreaterThan(1);
+    expect(lines().length).toBeGreaterThan(0);
     for (const line of lines()) expect(line.length).toBeLessThanOrEqual(4);
   };
   one();
   await open();
   check();
-  expect(lines()).toEqual([['Active prints', 'Queue', 'Files', 'Storage'], ['Refresh']]);
+  expect(lines()).toEqual([['Printers', 'Queue', 'Files', 'Storage']]);
   unmount(el);
 
   stored(file('part', 'MODEL_STL'), file('job', 'GCODE'));
@@ -813,7 +734,7 @@ describe('files', () => {
     expect(view()).toBeNull();
     unmount(el);
 
-    // Active prints and Queue, for a job with a model and for one with only its G-code.
+    // The live view and Queue, for a job with a model and for one with only its G-code.
     const files: Record<string, object> = { g: gcode, stl: file('stl', 'MODEL_STL', { filename: 'part.stl' }) };
     const job = (source?: string) => ({ job_id: 'j', printer_id: 'a', status: 'JOB_STATUS_PRINTING', printable_artifact_id: 'g', source_artifact_id: source });
     const serve = (source?: string, read: () => unknown = () => new Response('G1')) =>
@@ -828,7 +749,7 @@ describe('files', () => {
       });
     for (const code of ['TOO_LARGE', 'PARSE_FAILED']) {
       serve('stl');
-      await open();
+      await open(LIVE);
       expect(view().getAttribute('format')).toBe('gcode');
       await refuse(code);
       expect([view().getAttribute('format'), view().getAttribute('aria-label'), view().getAttribute('built-height')]).toEqual(['stl', 'part.stl', '25%']);
@@ -842,12 +763,12 @@ describe('files', () => {
     // Nor does a file whose bytes can't be had stand in the way.
     let first = true;
     serve('stl', () => (first ? ((first = false), 403) : new Response('solid part')));
-    await open();
+    await open(LIVE);
     expect(view().getAttribute('format')).toBe('stl');
     unmount(el);
 
     serve();
-    await open();
+    await open(LIVE);
     await refuse();
     expect(view()).toBeNull();
     expect(text(el.querySelector('[data-stage]')!)).toContain(TOO_LARGE);
@@ -1126,7 +1047,7 @@ describe('queue', () => {
       ['a', 'Printer a', true],
       ['b', 'Printer b', false],
     ]);
-    expect(asked('/v1/printers/a/jobs').map((c) => c.url)).toEqual([`${BASE}/v1/printers/a/jobs?page_size=50`]);
+    expect(asked('/v1/printers/a/jobs?page_size=50').map((c) => c.url)).toEqual([`${BASE}/v1/printers/a/jobs?page_size=50`]);
     const sections = () => [...el.querySelectorAll('section')].map((s) => [s.querySelector('h3')!.textContent, ...[...s.querySelectorAll('[data-job]')].map((j) => j.getAttribute('data-job'))]);
     expect(sections()).toEqual([
       ['Up now', 'pjob_1'],
@@ -1521,7 +1442,7 @@ describe('queue', () => {
       acting([job('1', state, { ...src, ...pause }), job('2', 'QUEUED', { position: 2, ...src }), job('3', 'QUEUED', { position: 3 }), job('4', 'FAILED', { position: 0, ...src })], () => challenge(), files);
       await open('/queue');
       check();
-      expect(lines()[0]).toEqual(['Active prints', 'Queue', 'Files', 'Storage']);
+      expect(lines()[0]).toEqual(['Printers', 'Queue', 'Files', 'Storage']);
       expect([...header().children].map((c) => c.localName)).toEqual(['void-select', 'void-button', 'void-button', 'void-dropdown-menu']);
       expect(menu(header()).map((i) => i.textContent)).toEqual(['Refresh', 'Reorder queue']);
       expect(menu(row('1')).map((i) => i.textContent)).toEqual(['Preview', 'Details']);
@@ -1618,28 +1539,32 @@ describe('storage', () => {
 it('has no control of a printer in any state, and changes nothing', async () => {
   for (const state of ['IDLE', 'PREPARING', 'PRINTING', 'PAUSED', 'COMPLETED', 'STOPPED', 'ERROR', 'OFFLINE']) {
     one({ state: `PRINTER_STATE_${state}` });
-    await open();
-    expect(buttons()).toEqual(['Refresh']);
-    expect(el.querySelector('input, select, form, void-input, void-switch, void-slider, void-select')).toBeNull();
+    for (const route of ['', '/printers/a']) {
+      await open(route);
+      // The one of the phone's menu has no word.
+      expect(buttons()).toEqual(['']);
+      expect(el.querySelector('select, form, void-switch, void-slider, void-select')).toBeNull();
+      unmount(el);
+    }
     unmount(el);
   }
   stored(file('part', 'MODEL_STL'), file('job', 'GCODE'));
   await open('/files');
-  expect(buttons()).toEqual(['Download', 'Preview', 'Refresh', 'Upload file', '⋯']);
+  expect(buttons()).toEqual(['', 'Download', 'Preview', 'Refresh', 'Upload file', '⋯']);
   expect([...new Set(menu(el).map((i) => i.textContent))]).toEqual(['Details', 'Delete']);
   unmount(el);
   answer = () => usage({ buckets: [bucket('printer', 'a')] });
   await open('/storage');
-  expect(buttons()).toEqual(['Refresh']);
+  expect(buttons()).toEqual(['', 'Refresh']);
   expect(calls.filter((c) => c.method !== 'GET')).toEqual([]);
 });
 
 it('goes between its views by address', async () => {
   answer = () => ({});
   await open();
-  const tabs = () => [...el.querySelectorAll('nav a')].map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('aria-current')]);
+  const tabs = () => [...el.querySelectorAll('nav a')].map((a) => [a.querySelector('[data-section]')!.textContent, a.getAttribute('href'), a.getAttribute('aria-current')]);
   expect(tabs()).toEqual([
-    ['Active prints', '/forts/home/replicator', 'page'],
+    ['Printers', '/forts/home/replicator', 'page'],
     ['Queue', '/forts/home/replicator/queue', null],
     ['Files', '/forts/home/replicator/files', null],
     ['Storage', '/forts/home/replicator/storage', null],

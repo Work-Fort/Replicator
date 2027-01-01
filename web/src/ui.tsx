@@ -5,11 +5,36 @@ import { copy } from './copy';
 import { on } from './events';
 import type { Color, Label } from './labels';
 import type { List } from './query';
+import type { Place } from './route';
+
+/** How a page leads to another. */
+export interface Go {
+  href: (to: Place) => string;
+  to: (to: Place) => void;
+}
+
+/** A real address, so that it opens in a new tab too. */
+export function Link(props: { go: Go; to: Place; class?: string; current?: boolean; children: JSX.Element }) {
+  return (
+    <a
+      class={props.class}
+      href={props.go.href(props.to)}
+      aria-current={props.current ? 'page' : undefined}
+      onClick={(e: MouseEvent) => {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        props.go.to(props.to);
+      }}
+    >
+      {props.children}
+    </a>
+  );
+}
 
 export function Button(props: {
   onPress: () => void;
   variant?: 'outline' | 'filled' | 'ghost';
-  color?: 'error';
+  color?: 'error' | 'caution';
   size?: 'sm' | 'md';
   /** What a screen reader says, where the text alone doesn't tell which one it is. */
   label?: string;
@@ -50,6 +75,15 @@ export function Notice(props: { color: Color; quiet?: boolean; children: string;
         </void-alert-actions>
       </Show>
     </void-alert>
+  );
+}
+
+/** The codes of the problems that a printer reports. */
+export function Alerts(props: { codes: number[] }) {
+  return (
+    <Show when={props.codes.length > 0}>
+      <Notice color="error" quiet>{`${copy.printer.alerts}: ${props.codes.join(', ')}`}</Notice>
+    </Show>
   );
 }
 

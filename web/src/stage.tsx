@@ -7,11 +7,11 @@ import type { Client } from './client';
 import { copy } from './copy';
 import { on } from './events';
 import { keepFitted } from './fit';
-import { layer, percent } from './format';
+import { layerOf, percent } from './format';
 import { failure, modelViewer, previewOf, type Outcome } from './preview';
 import { Button } from './ui';
 
-const words = copy.printers;
+const words = copy.live;
 /** Most of the window, but on a phone no taller than wide. */
 const HEIGHT = 'clamp(20rem, min(57vh, 100vw), 52rem)';
 const SLABS = 28;
@@ -88,7 +88,7 @@ export function Stage(props: StageProgress & { client: Client; sources: Artifact
     const { totalLayers } = at();
     // A layer that the printer didn't name is not said to be the one.
     const known = chosen() !== undefined || props.currentLayer !== undefined;
-    return totalLayers && known ? layer({ currentLayer: shown(), totalLayers }) : percent(totalLayers ? (props.progress ?? 0) : shown());
+    return totalLayers && known ? layerOf({ currentLayer: shown(), totalLayers }) : percent(totalLayers ? (props.progress ?? 0) : shown());
   };
   const show = (f: Artifact, layers?: readonly number[]) => {
     // The slider goes from percent to layers, where a height that was picked before means another one.
