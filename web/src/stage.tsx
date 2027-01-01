@@ -11,7 +11,7 @@ import { layer, percent } from './format';
 import { failure, modelViewer, previewOf, type Outcome } from './preview';
 import { Button } from './ui';
 
-const words = copy.printers;
+const words = copy.live;
 /** Most of the window, but on a phone no taller than wide. */
 const HEIGHT = 'clamp(20rem, min(57vh, 100vw), 52rem)';
 const SLABS = 28;
