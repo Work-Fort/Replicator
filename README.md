@@ -117,6 +117,7 @@ So the environment beats the files, and both beat a flag.
 | `status.readers.<name>.token`, `.printers` | `REPLICATOR_STATUS_READERS_<NAME>_TOKEN`, `..._PRINTERS` | none | none | Daemon. A caller that may only read the status of the printers listed. A secret. |
 | `artifact.clients.<name>.token`, `.permissions`, `.printers` | `REPLICATOR_ARTIFACT_CLIENTS_<NAME>_TOKEN`, ... | none | none | Daemon. A caller that may only use the stored files: what it may do, and with the files of which printers (see "Stored files"). A secret. |
 | `queue.clients.<name>.token`, `.permissions`, `.printers` | `REPLICATOR_QUEUE_CLIENTS_<NAME>_TOKEN`, ... | none | none | Daemon. A caller that may only use the print queues of the printers listed, as far as its permissions go (see "Print queues"). A secret. |
+| `auth.clients.<name>.token`, `.permissions`, `.printers` | `REPLICATOR_AUTH_CLIENTS_<NAME>_TOKEN`, ... | none | none | Daemon. A caller with one token for any of the status, the stored files and the print queues of the printers listed, as far as its permissions go (see "One token for several permissions"). A secret. |
 | `actuation.enable` | `REPLICATOR_ACTUATION_ENABLE` | none | `false` | Daemon. Lets the print queue move the live printer: upload and start what a person confirmed, pause, resume, cancel and stop (see "Moving the live printer"). Bridged printers need it too (see "Bridged printers"). |
 | `auth.oidc.issuer` | `REPLICATOR_AUTH_OIDC_ISSUER` | none | none | Daemon. The OpenID Connect issuer (Scope, Passport) whose signed tokens are accepted: the exact `iss`. It is what lets people sign in (see "People who sign in"). |
 | `auth.oidc.jwks_url` | `REPLICATOR_AUTH_OIDC_JWKS_URL` | none | from `<issuer>/.well-known/openid-configuration` | Daemon. Where the issuer's keys are. |
@@ -242,8 +243,8 @@ change the daemon's own records (the tallies, the lifetime counter, the
 maintenance log) and its stored files. Nobody can control the printer through it, with or without a
 token.
 
-With `operator.token`, any `status.readers`, `artifact.clients` or
-`queue.clients`, or `auth.oidc.issuer` set, every request needs `Authorization: Bearer <token>`, except `GET /v1/health`,
+With `operator.token`, any `status.readers`, `artifact.clients`,
+`queue.clients` or `auth.clients`, or `auth.oidc.issuer` set, every request needs `Authorization: Bearer <token>`, except `GET /v1/health`,
 `GET /ui/health` and the download links, which are signed:
 
 ```yaml
@@ -262,6 +263,45 @@ The operator may use the whole API. A status reader gets `GET /v1/printers` and
 printer it was not given is answered like one that does not exist. An artifact
 client gets the stored files only (see "Stored files"), and a queue client the
 print queues only (see "Print queues").
+
+#### One token for several permissions
+
+The entries above are separate callers, and no two of them may have the same
+token. A program that needs more than one of the status, the stored files and the
+print queues, such as one that uploads a file and then queues it, gets an entry
+in `auth.clients`:
+
+```yaml
+# secrets.yaml of the daemon (mode 600)
+auth:
+  clients:
+    cad:
+      token: <at least 32 characters>
+      permissions:
+        - status:read
+        - replicator:artifacts:create
+        - replicator:artifacts:read
+        - queue:read
+        - queue:enqueue
+      printers: [prt_example, unassigned]
+```
+
+- `permissions` are any of `status:read` and those under "Stored files" and "Print
+  queues", each by its full name: there is no `"*"` here. At least one is needed.
+- `printers` lists the printers that all of them are for. `unassigned` stands for
+  the files that belong to no printer, and gives no status and no queue. A printer
+  that is not listed is answered like one that does not exist (404).
+  As for an artifact client, `replicator:artifacts:create` also stores files for no
+  printer, which the client can read only with `unassigned`.
+- To queue a file, the client has to be able to read it: it needs
+  `replicator:artifacts:read` beside `queue:enqueue`.
+- **It is a service, never a person.** It cannot confirm that the bed is clear,
+  start, resume or reconcile a print, even with `queue:confirm_start`,
+  `queue:control` or `queue:reconcile`.
+- It gets none of the rest of the API, which stays the operator's, and cannot
+  connect a bridged printer.
+
+`status.readers`, `artifact.clients` and `queue.clients` keep working as before.
 
 #### People who sign in
 

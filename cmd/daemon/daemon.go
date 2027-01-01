@@ -158,6 +158,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		Lifetime:        lifetime,
 		Artifacts:       artifacts,
 		QueueClients:    config.QueueClients(),
+		Clients:         config.Clients(),
 		Actuation:       actuation,
 		SpoolDir:        filepath.Join(config.StatePath(), "spool"),
 		OIDC:            oidc,
@@ -210,7 +211,7 @@ type ServerConfig struct {
 	// service.DefaultStatusMaxAge.
 	StatusMaxAge time.Duration
 	// OperatorToken and StatusReaders are callers, as are the clients of
-	// Artifacts, QueueClients and OIDC. Without any, every request is the
+	// Artifacts, QueueClients, Clients and OIDC. Without any, every request is the
 	// operator's.
 	OperatorToken config.Secret
 	StatusReaders []config.StatusReader
@@ -237,6 +238,9 @@ type ServerConfig struct {
 	// QueueClients are the callers that may use the print queues, which there
 	// are only beside the stored files.
 	QueueClients []config.QueueClient
+	// Clients are the callers with one token for the status, the stored files
+	// and the print queues.
+	Clients []config.Client
 	// Actuation lets the print queue move the live printer. Without it the
 	// daemon only reads from it.
 	Actuation bool
@@ -474,6 +478,11 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	for _, c := range cfg.QueueClients {
 		if err := access.AddQueueClients(service.QueueClient{Name: c.Name, Token: c.Token.Reveal(), Permissions: c.Permissions, Printers: c.Printers}); err != nil {
 			return fmt.Errorf("the tokens (queue.clients): %w", err)
+		}
+	}
+	for _, c := range cfg.Clients {
+		if err := access.AddClients(service.Client{Name: c.Name, Token: c.Token.Reveal(), Permissions: c.Permissions, Printers: c.Printers}); err != nil {
+			return fmt.Errorf("the tokens (auth.clients): %w", err)
 		}
 	}
 	if err := addOIDC(access, cfg.OIDC, log); err != nil {
