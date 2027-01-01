@@ -28,9 +28,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	pylonv1 "github.com/Work-Fort/Proto/gen/go/workfort/pylon/v1"
+	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
 	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
 	"github.com/Work-Fort/Proto/wire"
 
@@ -55,6 +58,13 @@ type cadFort struct {
 	sessions  map[string]*sharkfinv1.LiveDesignSession
 	readers   map[string]map[string]bool // subjects by channel
 	writers   map[string]map[string]bool
+	// mayWrite counts who asked whether they may write, and checks how often Replicator
+	// asked whether a session stands.
+	mayWrite map[string]int
+	checks   int
+	// noAnswer, if it is set, answers that in Sharkfin's place.
+	noAnswer func(w http.ResponseWriter)
+	start    func() *testDaemon
 }
 
 const cadSource, cadProject = "replicator", "prj_cad"
@@ -66,6 +76,7 @@ func newCADFort(t *testing.T, connected bool, mod func(*ServerConfig)) *cadFort 
 	f := &cadFort{
 		t: t, iss: oidctest.New(t), endpoints: map[string]*pylonv1.EndpointEntry{}, targets: map[string]string{},
 		sessions: map[string]*sharkfinv1.LiveDesignSession{}, readers: map[string]map[string]bool{}, writers: map[string]map[string]bool{},
+		mayWrite: map[string]int{},
 	}
 	cad := config.CADSettings{PylonSource: cadSource, PylonProject: cadProject, PreviewBind: "127.0.0.1"}
 	serve := func(h http.Handler) string {
@@ -101,14 +112,26 @@ func newCADFort(t *testing.T, connected bool, mod func(*ServerConfig)) *cadFort 
 		return r.TLS == nil || len(r.TLS.PeerCertificates) != 0 && r.TLS.PeerCertificates[0].Subject.CommonName == "replicator"
 	}
 	cad.PylonURL, cad.SharkfinURL = serve(f.pylon(service)), serve(f.sharkfin(service))
-	f.daemon = startDaemon(t, func(cfg *ServerConfig) {
-		cfg.CAD, cfg.CADSweep = cad, 50*time.Millisecond
-		cfg.OIDC = config.OIDCSettings{Issuer: f.iss.URL}
-		if mod != nil {
-			mod(cfg)
-		}
-	})
+	f.start = func() *testDaemon {
+		return startDaemon(t, func(cfg *ServerConfig) {
+			cfg.CAD, cfg.CADSweep = cad, 50*time.Millisecond
+			cfg.OIDC = config.OIDCSettings{Issuer: f.iss.URL}
+			if mod != nil {
+				mod(cfg)
+			}
+		})
+	}
+	f.daemon = f.start()
 	return f
+}
+
+// restart starts the daemon again, which keeps what is in its database.
+func (f *cadFort) restart() {
+	f.t.Helper()
+	if err := f.daemon.stop(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.daemon = f.start()
 }
 
 func (f *cadFort) lock() func() { f.mu.Lock(); return f.mu.Unlock }
@@ -289,14 +312,35 @@ func (f *cadFort) sharkfin(service func(*http.Request) bool) http.Handler {
 		s.Status = "ended"
 		writeWire(f.t, w, http.StatusOK, s)
 	}))
-	handle("DELETE /api/v1/messages/{id}/reactions/{emoji}", func(w http.ResponseWriter, r *http.Request, subject string) {
-		for _, s := range f.sessions {
-			if strconv.FormatInt(s.GetMessageId(), 10) == r.PathValue("id") && f.writers[s.GetChannelId()][subject] {
-				_, _ = io.WriteString(w, `{"changed":false}`)
-				return
-			}
+	handle("GET /api/v1/live-designs/{id}", func(w http.ResponseWriter, r *http.Request, subject string) {
+		s := f.sessions[r.PathValue("id")]
+		if s == nil || !f.readers[s.GetChannelId()][subject] {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
 		}
-		http.Error(w, "forbidden", http.StatusForbidden)
+		f.mayWrite[subject]++
+		out := proto.CloneOf(s)
+		out.CanWrite = s.GetStatus() == "live" && f.writers[s.GetChannelId()][subject]
+		writeWire(f.t, w, http.StatusOK, out)
+	})
+	handle("POST /api/v1/live-designs/owner-check", func(w http.ResponseWriter, r *http.Request, subject string) {
+		if subject != "" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var in sharkfinv1.CheckLiveDesignOwnerSessionRequest
+		readWire(f.t, r, &in)
+		f.checks++
+		if f.noAnswer != nil {
+			f.noAnswer(w)
+			return
+		}
+		out := &sharkfinv1.CheckLiveDesignOwnerSessionResponse{Outcome: "inactive"}
+		s := f.sessions[in.GetSessionId()]
+		if s.GetStatus() == "live" && s.GetChannelId() == in.GetChannelId() && s.GetPreviewRef() == in.GetPreviewRef() && f.readers[s.GetChannelId()][s.GetOwnerIdentityId()] {
+			out.Outcome, out.Status, out.SessionId = "live", "live", s.GetId()
+		}
+		writeWire(f.t, w, http.StatusOK, out)
 	})
 	handle("POST /api/v1/live-designs/access-check", func(w http.ResponseWriter, r *http.Request, subject string) {
 		if subject != "" {
@@ -305,9 +349,11 @@ func (f *cadFort) sharkfin(service func(*http.Request) bool) http.Handler {
 		}
 		var in sharkfinv1.CheckLiveDesignAccessRequest
 		readWire(f.t, r, &in)
+		// It is about people: an agent may see no preview, whatever it may read.
+		person := strings.HasPrefix(in.GetSubject(), "usr_")
 		out := &sharkfinv1.CheckLiveDesignAccessResponse{}
 		for _, s := range f.sessions {
-			if s.GetPreviewRef() == in.GetPreviewRef() && s.GetStatus() == "live" && in.GetIssuer() == f.iss.URL && f.readers[s.GetChannelId()][in.GetSubject()] {
+			if person && s.GetPreviewRef() == in.GetPreviewRef() && s.GetStatus() == "live" && in.GetIssuer() == f.iss.URL && f.readers[s.GetChannelId()][in.GetSubject()] {
 				out.Allowed, out.Status, out.SessionId = true, "live", s.GetId()
 			}
 		}
@@ -338,7 +384,11 @@ func (c *cadCaller) do(method, path string, in, out any) (int, string) {
 
 func sendCAD(t *testing.T, method, url, token string, in, out any) (int, string) {
 	t.Helper()
-	b, err := json.Marshal(in)
+	encode := json.Marshal
+	if m, ok := in.(proto.Message); ok {
+		encode = func(any) ([]byte, error) { return wire.Marshal(m) }
+	}
+	b, err := encode(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,18 +412,25 @@ func sendCAD(t *testing.T, method, url, token string, in, out any) (int, string)
 	if resp.StatusCode >= 300 {
 		_ = json.Unmarshal(b, &problem)
 	} else if out != nil {
-		if err := json.Unmarshal(b, out); err != nil {
+		if err := readAny(b, out); err != nil {
 			t.Fatalf("%s %s: %v in %s", method, url, err, b)
 		}
 	}
 	return resp.StatusCode, problem.Code
 }
 
+func readAny(b []byte, out any) error {
+	if m, ok := out.(proto.Message); ok {
+		return wire.Unmarshal(b, m)
+	}
+	return json.Unmarshal(b, out)
+}
+
 // worker is an agent at work on one design: over REST, or as a client of the MCP server.
 type cadWorker struct {
 	*cadCaller
 	mcp    bool
-	design httpapi.CADDesign
+	design *replicatorv1.CADDesign
 }
 
 // tool calls a tool, and returns the text of an error.
@@ -399,7 +456,7 @@ func (c *cadCaller) tool(name string, args map[string]any, out any) string {
 		return reply.Result.Content[0].Text
 	}
 	if out != nil {
-		if err := json.Unmarshal([]byte(reply.Result.Content[0].Text), out); err != nil {
+		if err := readAny([]byte(reply.Result.Content[0].Text), out); err != nil {
 			c.f.t.Fatalf("%s: %v", name, err)
 		}
 	}
@@ -408,52 +465,65 @@ func (c *cadCaller) tool(name string, args map[string]any, out any) string {
 
 func (w *cadWorker) start(channel, title string) {
 	w.f.t.Helper()
+	w.design = &replicatorv1.CADDesign{}
 	if w.mcp {
-		if fail := w.tool("cad_start", map[string]any{"channel": channel, "title": title}, &w.design); fail != "" {
+		if fail := w.tool("cad_start", map[string]any{"channel": channel, "title": title}, w.design); fail != "" {
 			w.f.t.Fatalf("start: %s\n%s", fail, w.f.daemon.log)
 		}
-	} else if code, _ := w.do(http.MethodPost, httpapi.CADPath, httpapi.CADStart{Channel: channel, Title: title}, &w.design); code != http.StatusCreated {
+	} else if code, _ := w.do(http.MethodPost, httpapi.CADPath, &replicatorv1.StartCADDesignRequest{Channel: channel, Title: title}, w.design); code != http.StatusCreated {
 		w.f.t.Fatalf("start: HTTP %d\n%s", code, w.f.daemon.log)
 	}
 }
 
-func (w *cadWorker) path(rest string) string { return httpapi.CADPath + "/" + w.design.ID + rest }
+func (w *cadWorker) path(rest string) string { return httpapi.CADPath + "/" + w.design.GetId() + rest }
 
 // claim takes the design over from an earlier worker of the same agent.
 func (w *cadWorker) claim() {
 	w.f.t.Helper()
+	before := w.design // which a copy of w may still have
+	w.design = &replicatorv1.CADDesign{Id: before.GetId()}
 	if w.mcp {
-		if fail := w.tool("cad_claim", map[string]any{"design_id": w.design.ID}, &w.design); fail != "" {
+		if fail := w.tool("cad_claim", map[string]any{"design_id": w.design.GetId()}, w.design); fail != "" {
 			w.f.t.Fatalf("claim: %s", fail)
 		}
-	} else if code, problem := w.do(http.MethodPost, w.path("/claim"), struct{}{}, &w.design); code != http.StatusOK {
+	} else if code, problem := w.do(http.MethodPost, w.path("/claim"), struct{}{}, w.design); code != http.StatusOK {
 		w.f.t.Fatalf("claim: HTTP %d %s", code, problem)
 	}
 }
 
+func cadArgs(t *testing.T, args any) *structpb.Struct {
+	t.Helper()
+	b, err := json.Marshal(args)
+	out := &structpb.Struct{}
+	if err == nil && string(b) != "null" {
+		err = protojson.Unmarshal(b, out)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // try does the next step, and returns why it was refused.
-func (w *cadWorker) try(op string, args map[string]any) (httpapi.CADStepResult, string) {
+func (w *cadWorker) try(op string, args map[string]any) (*replicatorv1.CADStepResult, string) {
 	w.f.t.Helper()
-	var out httpapi.CADStepResult
+	out := &replicatorv1.CADStepResult{}
 	var fail string
 	if w.mcp {
-		all := map[string]any{"design_id": w.design.ID, "generation": w.design.Generation, "step": w.design.Step + 1}
+		all := map[string]any{"design_id": w.design.GetId(), "generation": w.design.GetGeneration(), "step": w.design.GetStep() + 1}
 		for k, v := range args {
 			all[k] = v
 		}
-		fail = w.tool("cad_"+op, all, &out)
+		fail = w.tool("cad_"+op, all, out)
 	} else {
-		if args == nil {
-			args = map[string]any{}
-		}
-		raw, _ := json.Marshal(args)
-		code, problem := w.do(http.MethodPost, w.path("/steps"), httpapi.CADStep{Generation: w.design.Generation, Step: w.design.Step + 1, Op: op, Args: raw}, &out)
+		in := &replicatorv1.CADStepRequest{Generation: w.design.GetGeneration(), Step: w.design.GetStep() + 1, Op: op, Args: cadArgs(w.f.t, args)}
+		code, problem := w.do(http.MethodPost, w.path("/steps"), in, out)
 		if code != http.StatusOK {
 			fail = fmt.Sprintf("HTTP %d %s", code, problem)
 		}
 	}
 	if fail == "" {
-		w.design.Step = out.Step
+		w.design.Step = out.GetStep()
 	}
 	return out, fail
 }
@@ -465,7 +535,7 @@ func (w *cadWorker) step(op string, args map[string]any) {
 	if fail != "" {
 		w.f.t.Fatalf("%s: %s\n%s", op, fail, w.f.daemon.log)
 	}
-	w.f.t.Logf("%-20s %5d ms %.100s", op, time.Since(began).Milliseconds(), out.Result)
+	w.f.t.Logf("%-20s %5d ms %.100s", op, time.Since(began).Milliseconds(), out.GetResult())
 }
 
 // testCA issues certificates.

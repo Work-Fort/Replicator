@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,11 @@ import (
 	"strings"
 	"testing"
 
+	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/service"
 )
@@ -22,6 +28,7 @@ import (
 type fakeCAD struct {
 	credential domain.Credential
 	step       service.CADStep
+	result     json.RawMessage
 	err        error
 }
 
@@ -43,7 +50,7 @@ func (f *fakeCAD) Claim(context.Context, domain.Credential, string) (*service.CA
 }
 func (f *fakeCAD) Step(_ context.Context, c domain.Credential, _ string, st service.CADStep) (*service.CADStepResult, error) {
 	f.credential, f.step = c, st
-	return &service.CADStepResult{Number: st.Number, Result: json.RawMessage(`{"count":1}`)}, f.err
+	return &service.CADStepResult{Number: st.Number, Result: f.result}, f.err
 }
 func (f *fakeCAD) Takeover(context.Context, domain.Credential, string) (*service.CADTakeover, error) {
 	return &service.CADTakeover{Generation: 3, PageToken: "page"}, f.err
@@ -65,7 +72,7 @@ func (cadAuth) Authenticate(_ context.Context, token string) (domain.Caller, err
 
 func cadServer(t *testing.T) (*fakeCAD, string) {
 	t.Helper()
-	f, mux := &fakeCAD{}, http.NewServeMux()
+	f, mux := &fakeCAD{result: json.RawMessage(`{"count":1}`)}, http.NewServeMux()
 	registerCADRoutes(mux, f, "test")
 	mux.HandleFunc("/", handleUnrouted)
 	server := httptest.NewServer(WithAccess(cadAuth{}, mux))
@@ -92,6 +99,11 @@ func cadCall(t *testing.T, method, url, body string) (int, string) {
 	if resp.Header.Get("Cache-Control") != "private, no-store" && resp.StatusCode != http.StatusMethodNotAllowed && resp.StatusCode != http.StatusNotFound {
 		t.Errorf("%s %s may be cached", method, url)
 	}
+	// The white space of ProtoJSON varies.
+	var compact bytes.Buffer
+	if json.Compact(&compact, b) == nil {
+		b = compact.Bytes()
+	}
 	return resp.StatusCode, string(b)
 }
 
@@ -102,18 +114,26 @@ func TestCADRoutes(t *testing.T) {
 		status             int
 		want               string
 	}{
-		{"POST", CADPath, `{"channel":"c","title":"t"}`, 201, `"generation":2`},
+		{"POST", CADPath, `{"channel":"c","title":"t"}`, 201, `"live":true,"writer":"agent","generation":"2"`},
 		{"GET", CADPath + "/cad_1", ``, 200, `"viewers":2`},
 		{"GET", CADPath + "/cad_1/document", ``, 200, `solidcraft/`},
-		{"POST", CADPath + "/cad_1/claim", `{}`, 200, `"step":3`},
-		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{"view":"top"}}`, 200, `{"step":4,"repeated":false,"result":{"count":1}}`},
-		{"POST", CADPath + "/cad_1/takeover", `{}`, 200, `{"generation":3,"page_token":"page"}`},
-		{"POST", CADPath + "/cad_1/save", `{"generation":3}`, 200, `{"id":"cadcp_1","step":4}`},
+		{"POST", CADPath + "/cad_1/claim", `{}`, 200, `"step":"3"`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{"view":"top"}}`, 200, `{"step":"4","result":{"count":1}}`},
+		{"POST", CADPath + "/cad_1/takeover", `{}`, 200, `{"generation":"3","page_token":"page"}`},
+		{"POST", CADPath + "/cad_1/save", `{"generation":"3"}`, 200, `{"id":"cadcp_1","step":"4"}`},
 		{"POST", CADPath + "/cad_1/release", `{"generation":3}`, 204, ``},
 		{"POST", CADPath + "/cad_1/end", `{}`, 204, ``},
-		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"eval","args":{}}`, 422, `invalid_input`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"eval","args":{}}`, 400, `bad_request`},
 		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{"view":"top"},"code":"1"}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{"view":"top","code":"1"}}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{"view":1}}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{}}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"finish_sketch"}`, 400, `args is missing`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"finish_sketch","args":[]}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":1.5,"op":"finish_sketch","args":{}}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/save", `{"id":"cad_1","generation":"3"}`, 400, `bad_request`},
 		{"POST", CADPath + "/cad_1/save", `{"generation":3}{}`, 400, `bad_request`},
+		{"POST", CADPath + "/cad_1/save", ``, 400, `bad_request`},
 		{"POST", CADPath, `{"channel":"` + strings.Repeat("x", maxCADBody) + `"}`, 413, `too_large`},
 		{"POST", "/v1/cad-designs-other", `{}`, 403, ``},
 		{"GET", "/v1/files", ``, 403, ``},
@@ -130,8 +150,39 @@ func TestCADRoutes(t *testing.T) {
 		t.Errorf("the service was given %+v, %+v", f.credential.Caller, f.step)
 	}
 
-	// The client tells the conflicts apart.
+	// The client and the routes agree on numbers that JSON's would round, and on every
+	// kind of result.
 	client := NewClient(url).WithToken("agent-token")
+	args, err := structpb.NewStruct(map[string]any{"center": []any{0, 0}, "corner": []any{-30.5, 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const big = 1<<53 + 1
+	for _, result := range []string{`{"ok":true,"note":null}`, `[1,"edge-2",null]`, `"body-1"`, `""`, `12.25`, `0`, `false`, `null`, ``} {
+		f.result = json.RawMessage(result)
+		got, err := client.StepCAD(t.Context(), "cad_1", &replicatorv1.CADStepRequest{Generation: big, Step: big + 2, Op: "rectangle", Args: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := &structpb.Value{}
+		if result == "" {
+			result = "null"
+		}
+		if err := protojson.Unmarshal([]byte(result), want); err != nil {
+			t.Fatal(err)
+		}
+		if got.GetStep() != big+2 || !proto.Equal(got.GetResult(), want) {
+			t.Errorf("%s came back as step %d, %v", result, got.GetStep(), got.GetResult())
+		}
+	}
+	if want := (service.CADStep{Generation: big, Number: big + 2, Command: domain.CADRectangle{Corner: [2]float64{-30.5, 20}}}); f.step != want {
+		t.Errorf("the service was given %+v, want %+v", f.step, want)
+	}
+	if d, err := client.GetCAD(t.Context(), "cad_1"); err != nil || !proto.Equal(d, cadDesign(cadTestView)) {
+		t.Errorf("GetCAD = %v, %v", d, err)
+	}
+
+	// The client tells the conflicts apart.
 	for _, want := range append([]error{domain.ErrCADNotFound, domain.ErrCADPeer, domain.ErrAccessDenied}, func() (out []error) {
 		for _, c := range domain.CADConflicts {
 			out = append(out, c)
@@ -163,7 +214,7 @@ func TestCADMCP(t *testing.T) {
 		{`{"id":1,"method":"ping"}`, 200, `-32600`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_eval"}}`, 200, `-32602`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_takeover","arguments":{"design_id":"cad_1"}}}`, 200, `-32602`},
-		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_start","arguments":{"channel":"c","title":"t"}}}`, 200, `"isError":false`},
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_start","arguments":{"channel":"c","title":"t"}}}`, 200, `\"generation\":2,\"step\":3`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_start","arguments":{"channel":"c","title":"t","x":1}}}`, 200, `"isError":true`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_status","arguments":{}}}`, 200, `"isError":true`},
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cad_view","arguments":{"design_id":"cad_1","generation":2,"step":5,"view":"top","code":"1"}}}`, 200, `"isError":true`},

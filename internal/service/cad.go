@@ -242,8 +242,8 @@ func (s *CADService) view(d *domain.CADDesign) *CADView {
 	return &CADView{Design: d, Viewers: s.cfg.Pages.Viewers(d.ID), Editing: s.cfg.Pages.Editing(d.ID)}
 }
 
-// Get returns a design to its owner, and while it is live to whoever may read its
-// channel now. For everybody else it does not exist.
+// Get returns a design to its owner, and while it is live to the people who may
+// read its channel now. For everybody else it does not exist.
 func (s *CADService) Get(ctx context.Context, c domain.Caller, id string) (*CADView, error) {
 	d, err := s.cfg.Store.GetCADDesign(ctx, id)
 	if err != nil {
@@ -686,11 +686,11 @@ func (s *CADService) sweep(ctx context.Context) {
 				return
 			}
 			// Only a clear no ends a design.
-			if sees, err := s.cfg.Chat.MaySee(ctx, d.Preview.Ref, d.OwnerIssuer, d.OwnerSubject); err != nil {
+			if stands, err := s.cfg.Chat.Stands(ctx, liveDesign(d)); err != nil {
 				if ctx.Err() == nil {
 					s.cfg.Logger.Warn("Chat does not say whether a live design goes on", "design", d.ID, "error", err)
 				}
-			} else if !sees {
+			} else if !stands {
 				s.cfg.Logger.Info("a live design is ended: Chat ended it, or its owner may no longer read the channel", "design", d.ID)
 				s.end(ctx, d.ID)
 			} else if o == nil {

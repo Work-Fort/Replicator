@@ -9,7 +9,11 @@ import (
 	"fmt"
 	"net/http"
 
+	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Replicator/internal/cli/exit"
 	"github.com/Work-Fort/Replicator/internal/infra/httpapi"
@@ -32,7 +36,7 @@ func NewCADCmd() *cobra.Command {
 		Args: exit.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	var start httpapi.CADStart
+	start := &replicatorv1.StartCADDesignRequest{}
 	startCmd := cadCmd("start", "Start an empty live design in a channel", exit.NoArgs, func(ctx context.Context, c *httpapi.Client, _ []string) (any, error) {
 		return c.StartCAD(ctx, start)
 	})
@@ -41,20 +45,18 @@ func NewCADCmd() *cobra.Command {
 	_ = startCmd.MarkFlagRequired("channel")
 	_ = startCmd.MarkFlagRequired("title")
 
-	var step httpapi.CADStep
+	step := &replicatorv1.CADStepRequest{}
 	stepCmd := cadCmd("step <design_id> <operation> [<arguments>]", "Do one step, with its arguments as a JSON object", func(_ *cobra.Command, args []string) error {
 		if len(args) < 2 || len(args) > 3 || args[0] == "" {
 			return exit.Usagef("want the design's ID, the operation and its arguments as a JSON object")
 		}
-		if len(args) == 3 && !json.Valid([]byte(args[2])) {
-			return exit.Usagef("the arguments are not JSON")
+		step.Args = &structpb.Struct{}
+		if len(args) == 3 && protojson.Unmarshal([]byte(args[2]), step.Args) != nil {
+			return exit.Usagef("the arguments are not a JSON object")
 		}
 		return nil
 	}, func(ctx context.Context, c *httpapi.Client, args []string) (any, error) {
-		step.Op, step.Args = args[1], json.RawMessage("{}")
-		if len(args) == 3 {
-			step.Args = json.RawMessage(args[2])
-		}
+		step.Op = args[1]
 		return c.StepCAD(ctx, args[0], step)
 	})
 	stepCmd.Flags().Int64Var(&step.Generation, "generation", 0, "generation of the start or the claim")
@@ -71,7 +73,7 @@ func NewCADCmd() *cobra.Command {
 			if err != nil {
 				return nil, err
 			}
-			return json.RawMessage(d.Text), nil
+			return json.RawMessage(d.GetText()), nil
 		}),
 		cadCmd("claim <design_id>", "Become the only writer of your design again", oneArg(designArg), func(ctx context.Context, c *httpapi.Client, args []string) (any, error) {
 			return c.ClaimCAD(ctx, args[0])
@@ -100,7 +102,11 @@ func cadCmd(use, short string, args cobra.PositionalArgs, run func(context.Conte
 				}
 				return requestFailure(cmd, c, "live CAD designs", err)
 			}
-			if out != nil {
+			switch out := out.(type) {
+			case nil:
+			case proto.Message:
+				return printProto(cmd.OutOrStdout(), out)
+			default:
 				printJSON(cmd.OutOrStdout(), out)
 			}
 			return nil

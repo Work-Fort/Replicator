@@ -6,7 +6,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/Work-Fort/Replicator/internal/domain"
+	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
 )
 
 // The live CAD designs (cad.go). What only a person may do is not here: this client
@@ -17,8 +17,8 @@ func cadPath(id, rest string) (string, error) {
 }
 
 // StartCAD starts a live design.
-func (c *Client) StartCAD(ctx context.Context, in CADStart) (*CADDesign, error) {
-	out := &CADDesign{}
+func (c *Client) StartCAD(ctx context.Context, in *replicatorv1.StartCADDesignRequest) (*replicatorv1.CADDesign, error) {
+	out := &replicatorv1.CADDesign{}
 	return out, c.do(ctx, http.MethodPost, CADPath, nil, in, out)
 }
 
@@ -31,26 +31,26 @@ func (c *Client) cad(ctx context.Context, method, id, rest string, in, out any) 
 }
 
 // GetCAD returns a live design.
-func (c *Client) GetCAD(ctx context.Context, id string) (*CADDesign, error) {
-	out := &CADDesign{}
+func (c *Client) GetCAD(ctx context.Context, id string) (*replicatorv1.CADDesign, error) {
+	out := &replicatorv1.CADDesign{}
 	return out, c.cad(ctx, http.MethodGet, id, "", nil, out)
 }
 
 // GetCADDocument returns the design itself, in the editor's own format.
-func (c *Client) GetCADDocument(ctx context.Context, id string) (*domain.CADDocument, error) {
-	out := &domain.CADDocument{}
+func (c *Client) GetCADDocument(ctx context.Context, id string) (*replicatorv1.CADDocument, error) {
+	out := &replicatorv1.CADDocument{}
 	return out, c.cad(ctx, http.MethodGet, id, "/document", nil, out)
 }
 
 // ClaimCAD makes the caller the only writer of its design.
-func (c *Client) ClaimCAD(ctx context.Context, id string) (*CADDesign, error) {
-	out := &CADDesign{}
+func (c *Client) ClaimCAD(ctx context.Context, id string) (*replicatorv1.CADDesign, error) {
+	out := &replicatorv1.CADDesign{}
 	return out, c.cad(ctx, http.MethodPost, id, "/claim", struct{}{}, out)
 }
 
 // StepCAD does one step.
-func (c *Client) StepCAD(ctx context.Context, id string, in CADStep) (*CADStepResult, error) {
-	out := &CADStepResult{}
+func (c *Client) StepCAD(ctx context.Context, id string, in *replicatorv1.CADStepRequest) (*replicatorv1.CADStepResult, error) {
+	out := &replicatorv1.CADStepResult{}
 	return out, c.cad(ctx, http.MethodPost, id, "/steps", in, out)
 }
 

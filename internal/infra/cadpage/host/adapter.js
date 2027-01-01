@@ -255,6 +255,7 @@ for (const type of [...LOOKING, ...BLOCKED]) {
 
 // The link to the server, and the one before it if that was lost.
 let link = null;
+let socket = null; // also while it connects
 let isReady = false;
 const send = (message, to = link) => {
   if (to?.readyState === WebSocket.OPEN) to.send(JSON.stringify(message));
@@ -296,17 +297,25 @@ async function connect() {
   const { ticket } = await response.json();
   const address = new URL("cadlive/session", location.href.replace(/^http/, "ws"));
   address.searchParams.set("ticket", ticket);
-  const socket = new WebSocket(address);
+  check(!away, "the page was left");
+  socket = new WebSocket(address);
   return new Promise((resolve) => {
     socket.addEventListener("message", onStep);
     socket.addEventListener("close", resolve, { once: true });
-    socket.addEventListener("open", () => {
-      link = socket;
+    socket.addEventListener("open", (event) => {
+      link = event.target;
       send({ type: "visible", visible: !document.hidden });
       if (isReady) send({ type: "ready" });
     }, { once: true });
   });
 }
+
+// A page that is left can be kept, frozen, for the browser's back button, with its
+// connection open. It shows nothing to anybody then, so it must not count as a viewer.
+// If it is shown again, stayConnected goes on.
+let away = false;
+addEventListener("pagehide", () => { away = true; socket?.close(); });
+addEventListener("pageshow", () => { away = false; });
 
 const ENDED = 4410, RELOAD = 4411; // As in stage.go.
 

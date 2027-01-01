@@ -83,17 +83,22 @@ func TestCADLiveEditor(t *testing.T) {
 	do(domain.CADView{View: "home"})
 	do(domain.CADSelectFace{Body: "Body1", Point: [3]float64{0, 0, 12}})
 
-	again := func() {
+	again := func(back bool) {
 		t.Helper()
 		b.Open("about:blank")
 		waitFor(t, "the page is still connected", func() bool { return stage.Viewers("a") == 0 })
-		b.Open(pane)
+		if back {
+			b.IsTrue(`history.back()`)
+		} else {
+			b.Open(pane)
+		}
 		waitFor(t, "the editor is not ready again", ready)
 	}
-	// The selection comes back with the design, and so does an open sketch.
-	again()
+	// The selection comes back with the design, and so does an open sketch. Chrome keeps a
+	// page that is left for its back button, which the headless shell of Chromium does not.
+	again(false)
 	do(domain.CADSketchOnSelection{Name: "Boss sketch"})
-	again()
+	again(true)
 	do(domain.CADCircle{Radius: 12})
 	do(domain.CADFinishSketch{})
 	do(domain.CADExtrude{Distance: 15, Operation: domain.CADJoin, Name: "Boss"})
@@ -142,8 +147,13 @@ func TestCADLiveEditor(t *testing.T) {
 	waitFor(t, "the wheel did not zoom", func() bool { return look().Distance > turned.Distance })
 	undo := func() {
 		t.Helper()
-		mouse("mousePressed", 1000, 700, nil)
-		mouse("mouseReleased", 1000, 700, nil)
+		// In the middle: how much of the window the page has depends on the browser.
+		mouse("mousePressed", 600, 400, nil)
+		mouse("mouseReleased", 600, 400, nil)
+		// A click gives a locked page no focus, but the keyboard does. The pane's frame has
+		// a process of its own, and gets it a little later.
+		b.Call("Runtime.evaluate", map[string]any{"expression": `document.querySelector("iframe").focus()`})
+		waitFor(t, "the editor did not get the focus", func() (focused bool) { b.InFrame(`document.hasFocus()`, &focused); return focused })
 		for _, kind := range []string{"keyDown", "keyUp"} {
 			b.Call("Input.dispatchKeyEvent", map[string]any{"type": kind, "key": "z", "code": "KeyZ", "windowsVirtualKeyCode": 90, "modifiers": 2})
 			time.Sleep(200 * time.Millisecond)

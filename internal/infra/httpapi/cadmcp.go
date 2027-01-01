@@ -131,6 +131,42 @@ func mcpSchema(f reflect.StructField) map[string]any {
 	return out
 }
 
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// What the tools answer with. An agent reads these as they are, so unlike the routes'
+// they have plain numbers, as the tools take them, and leave nothing out.
+type (
+	mcpCADDesign struct {
+		ID           string `json:"id"`
+		Title        string `json:"title"`
+		ChannelID    string `json:"channel_id"`
+		LiveDesignID string `json:"live_design_id"`
+		Live         bool   `json:"live"`
+		Writer       string `json:"writer"`
+		Generation   int64  `json:"generation"`
+		Step         int64  `json:"step"`
+		Viewers      int    `json:"viewers"`
+		Editing      bool   `json:"editing"`
+	}
+	mcpCADStepResult struct {
+		Step     int64           `json:"step"`
+		Repeated bool            `json:"repeated"`
+		Result   json.RawMessage `json:"result"`
+	}
+)
+
+func mcpDesign(v *service.CADView) mcpCADDesign {
+	d := v.Design
+	return mcpCADDesign{
+		ID: d.ID, Title: d.Title, ChannelID: d.ChannelID, LiveDesignID: d.LiveDesignID, Live: d.Live,
+		Writer: string(d.Writer.Type), Generation: d.Writer.Generation, Step: d.Step, Viewers: v.Viewers, Editing: v.Editing,
+	}
+}
+
 func serveCADMCP(w http.ResponseWriter, r *http.Request, cad CAD, c domain.Credential, version string) error {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCADBody))
 	if err != nil {
@@ -231,30 +267,34 @@ func callCADTool(ctx context.Context, cad CAD, c domain.Credential, name string,
 		return nil
 	}
 	if name == "cad_start" {
-		var in CADStart
-		if err := errors.Join(take("channel", &in.Channel), take("title", &in.Title), rest()); err != nil {
+		var channel, title string
+		if err := errors.Join(take("channel", &channel), take("title", &title), rest()); err != nil {
 			return nil, err
 		}
-		v, err := cad.Start(ctx, c, in.Channel, in.Title)
+		v, err := cad.Start(ctx, c, channel, title)
 		if err != nil {
 			return nil, err
 		}
-		return cadDesign(v), nil
+		return mcpDesign(v), nil
 	}
 	var id string
 	if err := take("design_id", &id); err != nil {
 		return nil, err
 	}
 	if op, ok := cadOps[name]; ok {
-		in := CADStep{Op: op}
-		if err := errors.Join(take("generation", &in.Generation), take("step", &in.Step)); err != nil {
+		var generation, number int64
+		if err := errors.Join(take("generation", &generation), take("step", &number)); err != nil {
 			return nil, err
 		}
-		var err error
-		if in.Args, err = json.Marshal(args); err != nil {
+		command, err := json.Marshal(args)
+		if err != nil {
 			return nil, err
 		}
-		return cadStep(ctx, cad, c, id, in)
+		out, err := cadStep(ctx, cad, c, id, generation, number, op, command)
+		if err != nil {
+			return nil, err
+		}
+		return mcpCADStepResult{out.Number, out.Repeated, out.Result}, nil
 	}
 	if err := rest(); err != nil {
 		return nil, err
@@ -270,5 +310,5 @@ func callCADTool(ctx context.Context, cad CAD, c domain.Credential, name string,
 	if err != nil {
 		return nil, err
 	}
-	return cadDesign(v), nil
+	return mcpDesign(v), nil
 }

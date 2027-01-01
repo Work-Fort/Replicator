@@ -23,13 +23,13 @@ func TestCAD(t *testing.T) {
 		request, body, answer string
 		want                  string
 	}{
-		{[]string{"start", "--channel", "cad", "--title", "Part"}, "POST /v1/cad-designs", `{"channel":"cad","title":"Part"}`, `{"id":"cad_1","generation":1}`, `"id": "cad_1"`},
+		{[]string{"start", "--channel", "cad", "--title", "Part"}, "POST /v1/cad-designs", `{"channel":"cad","title":"Part"}`, `{"id":"cad_1","generation":"1"}`, `"id": "cad_1"`},
 		{[]string{"status", "cad_1"}, "GET /v1/cad-designs/cad_1", ``, `{"id":"cad_1","viewers":2}`, `"viewers": 2`},
-		{[]string{"claim", "cad_1"}, "POST /v1/cad-designs/cad_1/claim", `{}`, `{"generation":3}`, `"generation": 3`},
+		{[]string{"claim", "cad_1"}, "POST /v1/cad-designs/cad_1/claim", `{}`, `{"generation":"3"}`, `"generation": "3"`},
 		{[]string{"step", "cad_1", "view", `{"view":"top"}`, "--generation", "1", "--step", "2"}, "POST /v1/cad-designs/cad_1/steps",
-			`{"generation":1,"step":2,"op":"view","args":{"view":"top"}}`, `{"step":2,"repeated":false,"result":null}`, `"step": 2`},
+			`{"generation":"1","step":"2","op":"view","args":{"view":"top"}}`, `{"step":"2","result":[1,{"ok":true}]}`, `"step": "2"`},
 		{[]string{"step", "cad_1", "finish_sketch", "--generation", "1", "--step", "2"}, "POST /v1/cad-designs/cad_1/steps",
-			`{"generation":1,"step":2,"op":"finish_sketch","args":{}}`, `{"step":2}`, `"step": 2`},
+			`{"generation":"1","step":"2","op":"finish_sketch","args":{}}`, `{"step":"2"}`, `"step": "2"`},
 		{[]string{"document", "cad_1"}, "GET /v1/cad-designs/cad_1/document", ``, `{"name":"Part","text":"{\"format\":\"solidcraft/109\"}"}`, `"format": "solidcraft/109"`},
 		{[]string{"end", "cad_1"}, "POST /v1/cad-designs/cad_1/end", `{}`, ``, ``},
 	} {
@@ -51,7 +51,7 @@ func TestCAD(t *testing.T) {
 	if r := cad("claim", "cad_1"); r.code() != exit.Failure || !strings.Contains(r.stderr, "a person is editing the design (human_editing)") {
 		t.Errorf("a conflict: %v, %q", r.err, r.stderr)
 	}
-	for _, args := range [][]string{{"step", "cad_1", "view", "{"}, {"step", "cad_1"}, {"status"}, {"status", ".."}} {
+	for _, args := range [][]string{{"step", "cad_1", "view", "{"}, {"step", "cad_1", "view", "[1]", "--generation", "1", "--step", "2"}, {"step", "cad_1"}, {"status"}, {"status", ".."}} {
 		if r := cad(args...); r.err == nil || len(d.requests) != 0 {
 			t.Errorf("%v: %v, asked %q", args, r.err, d.requests)
 		}

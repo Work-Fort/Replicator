@@ -24,6 +24,8 @@ type cadFakes struct {
 
 	readers, writers map[string]bool // by subject
 	ended            map[string]bool // in Chat, by preview ref
+	unsure           error           // why Chat cannot tell whether a design stands
+	asked            int             // how often it was asked that
 	published        map[string]domain.CADAddress
 	failStart        error
 	failUnpublish    error
@@ -110,8 +112,11 @@ func (f *cadFakes) PublishStep(ctx context.Context, c domain.Credential, d domai
 	return f.CheckMayWrite(ctx, c, d)
 }
 
-func (f *cadFakes) CheckMayWrite(_ context.Context, c domain.Credential, _ domain.LiveDesign) error {
+func (f *cadFakes) CheckMayWrite(_ context.Context, c domain.Credential, d domain.LiveDesign) error {
 	defer f.lock()()
+	if f.ended[d.PreviewRef] {
+		return domain.ErrCADEnded
+	}
 	if !f.writers[c.Caller.Subject] {
 		return domain.ErrAccessDenied
 	}
@@ -124,9 +129,20 @@ func (f *cadFakes) EndLiveDesign(_ context.Context, _ domain.Credential, d domai
 	return nil
 }
 
+// MaySee is about people: Chat says no for every agent, whatever it may read.
 func (f *cadFakes) MaySee(_ context.Context, ref, _, subject string) (bool, error) {
 	defer f.lock()()
-	return !f.ended[ref] && f.readers[subject], nil
+	return !f.ended[ref] && f.readers[subject] && subject != "agent", nil
+}
+
+// Stands knows the owner, who is the agent, from the start.
+func (f *cadFakes) Stands(_ context.Context, d domain.LiveDesign) (bool, error) {
+	defer f.lock()()
+	f.asked++
+	if f.unsure != nil {
+		return false, f.unsure
+	}
+	return d.ID == "ld_"+d.PreviewRef && d.ChannelID == "channel" && !f.ended[d.PreviewRef] && f.readers["agent"], nil
 }
 
 func (f *cadFakes) Publish(_ context.Context, id string, at domain.CADAddress) (domain.CADPreview, error) {
@@ -449,7 +465,23 @@ func TestCADEndCutsTheViewersFirst(t *testing.T) {
 	}
 }
 
+// TestCADRunFollowsChat: the design of an agent goes on through the sweeps, a restart and
+// whatever Chat cannot tell, and ends only when Chat says so.
 func TestCADRunFollowsChat(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		end  func(f *cadFakes, d *domain.CADDesign)
+	}{
+		{"its owner may no longer read the channel", func(f *cadFakes, _ *domain.CADDesign) { f.readers["agent"] = false }},
+		{"Chat ended it", func(f *cadFakes, d *domain.CADDesign) { f.ended[d.Preview.Ref] = true }},
+		{"Chat has another session", func(_ *cadFakes, d *domain.CADDesign) { d.LiveDesignID = "ld_other" }},
+		{"Chat has it in another channel", func(_ *cadFakes, d *domain.CADDesign) { d.ChannelID = "other" }},
+	} {
+		t.Run(c.what, func(t *testing.T) { testCADRunFollowsChat(t, c.end) })
+	}
+}
+
+func testCADRunFollowsChat(t *testing.T, end func(*cadFakes, *domain.CADDesign)) {
 	_, f, id := newCAD(t)
 	if _, err := f.ChangeCADDesign(t.Context(), id, func(d *domain.CADDesign) (*domain.CADCheckpoint, error) { d.Step = 7; return nil, nil }); err != nil {
 		t.Fatal(err)
@@ -459,23 +491,26 @@ func TestCADRunFollowsChat(t *testing.T) {
 
 	// The process starts again.
 	f.open = map[string]domain.CADState{}
-	s := service.NewCADService(service.CADConfig{Store: f, Chat: f, Previews: f, Pages: f, SweepEvery: 10 * time.Millisecond})
+	s := service.NewCADService(service.CADConfig{Store: f, Chat: f, Previews: f, Pages: f, SweepEvery: 5 * time.Millisecond})
 	if err := s.Restore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := s.Get(t.Context(), agent.Caller, id); err != nil || v.Design.Step != 7 || v.Design.Address.Port != 4000 || len(f.open) != 1 {
 		t.Fatalf("after a restart: %+v, %v; open %v", v, err, f.open)
 	}
-	if _, err := s.Step(t.Context(), agent, id, cadStep(1, 8)); err != nil {
-		t.Errorf("the next step after a restart: %v", err)
-	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); s.Run(ctx) }()
+	// run runs the sweeps of s until what it returns is called.
+	run := func(s *service.CADService) func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Run(ctx) }()
+		return func() { cancel(); <-done }
+	}
+	stop := run(s)
+	defer func() { stop() }()
 	wait := func(what string, ok func() bool) {
 		t.Helper()
-		for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(time.Millisecond) {
 			unlock := f.lock()
 			good := ok()
 			unlock()
@@ -487,11 +522,50 @@ func TestCADRunFollowsChat(t *testing.T) {
 			}
 		}
 	}
+	// sweeps waits for some that began after now.
+	sweeps := func() {
+		t.Helper()
+		unlock := f.lock()
+		from := f.asked
+		unlock()
+		wait("Chat is not asked", func() bool { return f.asked >= from+4 })
+	}
+	goesOn := func(when string) {
+		t.Helper()
+		sweeps()
+		defer f.lock()()
+		if len(f.open) != 1 || !f.designs[id].Live || len(f.published) != 1 {
+			t.Fatalf("%s: open %v, live %t, published %v", when, f.open, f.designs[id].Live, f.published)
+		}
+	}
 	wait("the orphan is still registered", func() bool { _, ok := f.published[orphan.ID]; return !ok && !f.designs[orphan.ID].Live })
+	goesOn("while its owner can read the channel")
+	if _, err := s.Step(t.Context(), agent, id, cadStep(1, 8)); err != nil {
+		t.Errorf("the next step after a restart: %v", err)
+	}
+
 	unlock := f.lock()
-	f.readers["agent"] = false
+	f.unsure = domain.ErrCADPeer
 	unlock()
-	wait(fmt.Sprintf("%s goes on without its owner", id), func() bool { return len(f.open) == 0 && !f.designs[id].Live && len(f.published) == 0 })
-	cancel()
-	<-done
+	goesOn("while Chat cannot tell")
+	// What is not shown now is not shown again on no answer.
+	stop()
+	f.open = map[string]domain.CADState{}
+	stop = run(service.NewCADService(service.CADConfig{Store: f, Chat: f, Previews: f, Pages: f, SweepEvery: 5 * time.Millisecond}))
+	sweeps()
+	unlock = f.lock()
+	if len(f.open) != 0 || !f.designs[id].Live {
+		t.Errorf("without an answer: open %v, live %t", f.open, f.designs[id].Live)
+	}
+	f.unsure = nil
+	unlock()
+	wait("the design is not shown again", func() bool { return len(f.open) == 1 })
+	goesOn("once Chat can tell again")
+
+	unlock = f.lock()
+	d := f.designs[id]
+	end(f, &d)
+	f.designs[id] = d
+	unlock()
+	wait(fmt.Sprintf("%s goes on", id), func() bool { return len(f.open) == 0 && !f.designs[id].Live && len(f.published) == 0 })
 }

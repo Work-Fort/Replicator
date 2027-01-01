@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -20,9 +19,6 @@ import (
 	"github.com/Work-Fort/Replicator/internal/domain"
 )
 
-// probeReaction is a reaction that nobody sets (see CheckMayWrite).
-const probeReaction = "\U0001F6D7"
-
 // maxAnswer bounds an answer.
 const maxAnswer = 1 << 20
 
@@ -31,7 +27,7 @@ type LiveDesignConfig struct {
 	// URL is the server's base URL.
 	URL string
 	// Service presents Replicator's client certificate, and is used for its own
-	// question only, which needs the capability sharkfin:live_designs:check_access.
+	// questions only, which need the capability sharkfin:live_designs:check_access.
 	Service *http.Client
 	// Delegated must not present one: it sends the token of a caller, and Sharkfin
 	// has to decide by that alone. Neither may follow redirects.
@@ -79,25 +75,47 @@ func (l *LiveDesigns) EndLiveDesign(ctx context.Context, c domain.Credential, d 
 	return nil
 }
 
-// CheckMayWrite implements domain.LiveDesigns. Sharkfin has no question for it yet, so
-// this takes a reaction that the caller has not set off the message of the design:
-// that changes nothing, and is refused to whoever may not write in the channel. Only
-// its success is a yes.
+// CheckMayWrite implements domain.LiveDesigns. Sharkfin says it of the caller of this
+// request only, and the answer has to be about the same design in the same channel.
 func (l *LiveDesigns) CheckMayWrite(ctx context.Context, c domain.Credential, d domain.LiveDesign) error {
-	path := "/api/v1/messages/" + strconv.FormatInt(d.MessageID, 10) + "/reactions/" + url.PathEscape(probeReaction)
-	if d.MessageID <= 0 || c.Token == "" {
+	if d.ID == "" {
 		return domain.ErrAccessDenied
 	}
-	status, _, err := l.send(ctx, l.cfg.Delegated, c.Token, http.MethodDelete, path, nil)
-	switch {
-	case err != nil:
+	var out sharkfinv1.LiveDesignSession
+	if err := l.as(ctx, c, http.MethodGet, "/"+url.PathEscape(d.ID), nil, &out); err != nil {
 		return fmt.Errorf("ask whether the caller may write in the channel: %w", err)
-	case status == http.StatusOK:
-		return nil
-	case status >= 500 || status == http.StatusTooManyRequests:
-		return fmt.Errorf("ask whether the caller may write in the channel: HTTP %d: %w", status, domain.ErrCADPeer)
 	}
-	return domain.ErrAccessDenied
+	switch {
+	case out.GetId() != d.ID || out.GetChannelId() != d.ChannelID || out.GetPreviewRef() != d.PreviewRef:
+		return domain.ErrAccessDenied
+	case out.GetStatus() == "ended":
+		return domain.ErrCADEnded
+	case out.GetStatus() != "live" || !out.GetCanWrite():
+		return domain.ErrAccessDenied
+	}
+	return nil
+}
+
+// Stands implements domain.LiveDesigns. The question names no person: Sharkfin has the
+// owner. Only its own word for it ends a design, so a status such as 404, which a server
+// without this route gives, is an error.
+func (l *LiveDesigns) Stands(ctx context.Context, d domain.LiveDesign) (bool, error) {
+	in := &sharkfinv1.CheckLiveDesignOwnerSessionRequest{SessionId: d.ID, ChannelId: d.ChannelID, PreviewRef: d.PreviewRef}
+	status, b, err := l.send(ctx, l.cfg.Service, "", http.MethodPost, "/api/v1/live-designs/owner-check", in)
+	if err != nil {
+		return false, fmt.Errorf("check the session of the live design: %w", err)
+	}
+	var out sharkfinv1.CheckLiveDesignOwnerSessionResponse
+	if status != http.StatusOK || wire.Unmarshal(b, &out) != nil {
+		return false, fmt.Errorf("check the session of the live design: HTTP %d (Replicator needs the capability sharkfin:live_designs:check_access): %w", status, domain.ErrCADPeer)
+	}
+	switch {
+	case out.GetOutcome() == "inactive":
+		return false, nil
+	case out.GetOutcome() == "live" && out.GetStatus() == "live" && out.GetSessionId() == d.ID:
+		return true, nil
+	}
+	return false, fmt.Errorf("check the session of the live design: Chat cannot tell now: %w", domain.ErrCADPeer)
 }
 
 // MaySee implements domain.LiveDesigns.
@@ -129,7 +147,7 @@ func (l *LiveDesigns) as(ctx context.Context, c domain.Credential, method, path 
 		return domain.Invalidf("Chat does not accept the channel or the title")
 	case status == http.StatusUnauthorized, status == http.StatusForbidden, status == http.StatusNotFound:
 		return domain.ErrAccessDenied
-	case status < 200 || status > 299:
+	case status != http.StatusOK && status != http.StatusCreated:
 		return fmt.Errorf("HTTP %d: %w", status, domain.ErrCADPeer)
 	case out == nil:
 		return nil

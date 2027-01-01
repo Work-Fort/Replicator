@@ -441,8 +441,12 @@ type LiveDesigns interface {
 	// CheckMayWrite fails unless the caller may write in the design's channel now.
 	CheckMayWrite(ctx context.Context, c Credential, d LiveDesign) error
 	EndLiveDesign(ctx context.Context, c Credential, d LiveDesign) error
-	// MaySee reports whether the design is live and the person or agent may read its
-	// channel now. An error says nothing about either.
+	// Stands reports whether the design is still live in its channel and its owner,
+	// whom Chat knows, may still read there. An error says nothing about it: it neither
+	// allows anything nor ends the design.
+	Stands(ctx context.Context, d LiveDesign) (bool, error)
+	// MaySee reports whether the design is live and the person may read its channel
+	// now. It is false for every agent. An error says nothing about either.
 	MaySee(ctx context.Context, previewRef, issuer, subject string) (bool, error)
 }
 

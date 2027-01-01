@@ -144,6 +144,7 @@ type Browser struct {
 
 	mu     sync.Mutex
 	events []string // What DevTools reported that may explain a failure.
+	pages  int      // How many pages the tab has shown.
 	next   int
 	// The pane's frame: its session if it has a process of its own, or else its
 	// context in the tab's.
@@ -300,6 +301,17 @@ func (b *Browser) read() {
 				b.frame = attached.SessionID
 				b.mu.Unlock()
 			}
+		case m.Method == "Page.frameNavigated":
+			var navigated struct {
+				Frame struct {
+					ParentID string `json:"parentId"`
+				} `json:"frame"`
+			}
+			if err := json.Unmarshal(m.Params, &navigated); err == nil && navigated.Frame.ParentID == "" {
+				b.mu.Lock()
+				b.pages++
+				b.mu.Unlock()
+			}
 		case m.Method == "Runtime.executionContextCreated":
 			var created struct {
 				Context struct {
@@ -415,10 +427,22 @@ func (b *Browser) wait(method string, reply chan json.RawMessage) json.RawMessag
 	}
 }
 
-// Open loads the address in the tab.
+// Open loads the address in the tab, and returns once the page before it is gone: a
+// navigation that starts earlier can go unanswered.
 func (b *Browser) Open(address string) {
 	b.t.Helper()
+	pages := func() int {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.pages
+	}
+	before := pages()
 	b.Call("Page.navigate", map[string]any{"url": address})
+	for deadline := time.Now().Add(20 * time.Second); pages() == before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			b.t.Fatalf("the tab does not show %s", address)
+		}
+	}
 }
 
 // IsTrue evaluates an expression of the test's own in the tab.

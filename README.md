@@ -797,13 +797,16 @@ each operation) and as `replicator cad`:
 | Route | Who | |
 |---|---|---|
 | `POST /v1/cad-designs` | an agent that may write in the channel | Starts an empty design: `channel`, `title`. |
-| `GET /v1/cad-designs/{id}`, `.../document` | the owner, and who may read the channel | Its state; the design in the editor's format. |
+| `GET /v1/cad-designs/{id}`, `.../document` | the owner, and the people who may read the channel | Its state; the design in the editor's format. |
 | `POST /v1/cad-designs/{id}/steps` | the owner | Does one step: `generation`, `step`, `op`, `args`. |
 | `POST /v1/cad-designs/{id}/claim` | the owner | Makes the caller the only writer, with a new `generation`. |
 | `POST /v1/cad-designs/{id}/takeover` | a person who may write in the channel | Stops the agent, and lets the person edit in their own page. |
 | `POST /v1/cad-designs/{id}/save`, `.../release` | the person who took over | Stores the design and a checkpoint; gives it back without what was not saved. |
 | `POST /v1/cad-designs/{id}/end` | the owner, or the operator | Ends it for good. |
 
+- The bodies are those of `workfort/replicator/v1/cad.proto` in Work-Fort/Proto, as
+  ProtoJSON: `generation` and `step` are strings, and a zero value is left out. An
+  unknown field, operation or argument is a `400`. The MCP tools have plain numbers.
 - The operations are a closed list, and none takes code: `cursor`, `sketch_on_plane`,
   `sketch_on_selection`, `rectangle`, `circle`, `finish_sketch`, `select_face`,
   `extrude`, `fillet`, `view` and `orbit`.
@@ -821,13 +824,20 @@ each operation) and as `replicator cad`:
   changes is stored without a save, and nothing is ever committed anywhere.
 - Each design has a listener of its own, a Pylon endpoint and a preview target of its
   own. It has none of the routes above. The end closes it, and every connection to it, at
-  once; so does the daemon within seconds when Chat ends the design or its owner may no
-  longer read the channel.
+  once; so does the daemon within seconds when Chat says that it ended the design, or that
+  its owner may no longer read the channel. While Chat cannot be reached or cannot tell,
+  the design goes on, also over a restart of the daemon.
+- With `cad.bundle` the editor is only ever read from that file. If it is missing or has
+  another checksum, the daemon does not start.
 
 What a caller does in the channel is done with the caller's own token, so Sharkfin has
 to accept the tokens of `auth.oidc.issuer` with their audience. The daemon's certificate
 needs the endpoint source `cad.pylon.source` in Pylon, and in Sharkfin the capability
-`sharkfin:live_designs:check_access`. The conflicts (`409`) are `design_ended`,
+`sharkfin:live_designs:check_access`. It asks Sharkfin two things that an older Sharkfin
+does not know: whether the caller may write in the channel (`can_write` of
+`GET /api/v1/live-designs/{id}`), without which nobody can claim, take over or save, and
+whether the session stands (`POST /api/v1/live-designs/owner-check`), without which a
+design that was ended in Chat goes on here. The conflicts (`409`) are `design_ended`,
 `stale_writer`, `stale_step`, `human_editing`, `no_viewer`, `step_timeout`, `no_editor`
 and `step_refused`.
 

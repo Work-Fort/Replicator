@@ -7,10 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"path"
 	"strings"
 	"time"
+
+	replicatorv1 "github.com/Work-Fort/Proto/gen/go/workfort/replicator/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/service"
@@ -19,6 +25,8 @@ import (
 // The live CAD designs: how agents and people change them. Every request needs the
 // caller's own signed token, which Sharkfin decides by. What the viewers' browsers
 // load is elsewhere (package cadpage), on listeners that have none of this.
+//
+// The bodies are those of workfort/replicator/v1/cad.proto.
 
 // CADPath is the path of the live designs, and CADMCPPath that of the same for
 // agents over the Model Context Protocol.
@@ -45,69 +53,23 @@ type CAD interface {
 	End(ctx context.Context, c domain.Credential, id string) error
 }
 
-// CADDesign is a live design as the API shows it.
-type CADDesign struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	ChannelID    string `json:"channel_id"`
-	LiveDesignID string `json:"live_design_id"`
-	Live         bool   `json:"live"`
-	// Writer is who may change it: "agent", "human" after a takeover, or "" for
-	// nobody. Generation grows whenever that changes.
-	Writer     string `json:"writer"`
-	Generation int64  `json:"generation"`
-	// Step is the number of the last step that was done. The next is one more.
-	Step int64 `json:"step"`
-	// Viewers is how many browser pages show it. Without one no step can be done.
-	Viewers int `json:"viewers"`
-	// Editing: the page of the person who took over is connected.
-	Editing bool `json:"editing"`
-}
-
-func cadDesign(v *service.CADView) CADDesign {
+func cadDesign(v *service.CADView) *replicatorv1.CADDesign {
 	d := v.Design
-	return CADDesign{
-		ID: d.ID, Title: d.Title, ChannelID: d.ChannelID, LiveDesignID: d.LiveDesignID, Live: d.Live,
-		Writer: string(d.Writer.Type), Generation: d.Writer.Generation, Step: d.Step, Viewers: v.Viewers, Editing: v.Editing,
+	return &replicatorv1.CADDesign{
+		Id: d.ID, Title: d.Title, ChannelId: d.ChannelID, LiveDesignId: d.LiveDesignID, Live: d.Live,
+		// "agent", "human" after a takeover, or "" for nobody.
+		Writer: string(d.Writer.Type), Generation: d.Writer.Generation, Step: d.Step,
+		Viewers: int32(min(v.Viewers, math.MaxInt32)), Editing: v.Editing,
 	}
 }
 
-// The bodies of the requests and the answers.
-type (
-	// CADStart starts a design.
-	CADStart struct {
-		Channel string `json:"channel"`
-		Title   string `json:"title"`
+func cadStepResult(r *service.CADStepResult) *replicatorv1.CADStepResult {
+	result := &structpb.Value{}
+	if err := protojson.Unmarshal(r.Result, result); err != nil {
+		result = structpb.NewNullValue() // also where there is none
 	}
-	// CADStep is one step. Args are those of the operation.
-	CADStep struct {
-		Generation int64           `json:"generation"`
-		Step       int64           `json:"step"`
-		Op         string          `json:"op"`
-		Args       json.RawMessage `json:"args"`
-	}
-	// CADStepResult is its answer. Result comes from a viewer's browser: it helps to
-	// plan the next step, and proves nothing.
-	CADStepResult struct {
-		Step     int64           `json:"step"`
-		Repeated bool            `json:"repeated"`
-		Result   json.RawMessage `json:"result"`
-	}
-	// CADTakeover is the answer to a takeover.
-	CADTakeover struct {
-		Generation int64  `json:"generation"`
-		PageToken  string `json:"page_token"`
-	}
-	// CADGeneration names the takeover that a person's request belongs to.
-	CADGeneration struct {
-		Generation int64 `json:"generation"`
-	}
-	// CADCheckpoint is what was saved.
-	CADCheckpoint struct {
-		ID   string `json:"id"`
-		Step int64  `json:"step"`
-	}
-)
+	return &replicatorv1.CADStepResult{Step: r.Number, Repeated: r.Repeated, Result: result}
+}
 
 // isCADPath reports whether p is of the live designs, which decide themselves who
 // may do what.
@@ -115,26 +77,20 @@ func isCADPath(p string) bool {
 	return (p == CADPath || p == CADMCPPath || strings.HasPrefix(p, CADPath+"/")) && path.Clean(p) == p
 }
 
-func readCAD(w http.ResponseWriter, r *http.Request, into any) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCADBody))
-	d.DisallowUnknownFields()
-	if err := d.Decode(into); err != nil {
+// readCAD reads a body into in. An unknown field is refused.
+func readCAD(w http.ResponseWriter, r *http.Request, in proto.Message) error {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCADBody))
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			return domain.ErrTooLarge
 		}
-		return domain.BadRequestf("the body is not the JSON object of this route")
+		return domain.BadRequestf("the body cannot be read")
 	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return domain.BadRequestf("the body has more than one JSON value")
+	if err := protojson.Unmarshal(body, in); err != nil {
+		return domain.BadRequestf("the body is not a %s", in.ProtoReflect().Descriptor().Name())
 	}
 	return nil
-}
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
 }
 
 func registerCADRoutes(mux *http.ServeMux, cad CAD, version string) {
@@ -153,16 +109,16 @@ func registerCADRoutes(mux *http.ServeMux, cad CAD, version string) {
 	}
 	design := func(w http.ResponseWriter, code int, v *service.CADView, err error) error {
 		if err == nil {
-			writeJSON(w, code, cadDesign(v))
+			writeProto(w, code, cadDesign(v))
 		}
 		return err
 	}
 	handle("POST "+CADPath, func(w http.ResponseWriter, r *http.Request, c domain.Credential, _ string) error {
-		var in CADStart
-		if err := readCAD(w, r, &in); err != nil {
+		in := &replicatorv1.StartCADDesignRequest{}
+		if err := readCAD(w, r, in); err != nil {
 			return err
 		}
-		v, err := cad.Start(r.Context(), c, in.Channel, in.Title)
+		v, err := cad.Start(r.Context(), c, in.GetChannel(), in.GetTitle())
 		return design(w, http.StatusCreated, v, err)
 	})
 	handle("GET "+CADPath+"/{id}", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
@@ -172,7 +128,8 @@ func registerCADRoutes(mux *http.ServeMux, cad CAD, version string) {
 	handle("GET "+CADPath+"/{id}/document", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
 		v, err := cad.Get(r.Context(), c.Caller, id)
 		if err == nil {
-			writeJSON(w, http.StatusOK, v.Design.State.Document)
+			doc := v.Design.State.Document
+			writeProto(w, http.StatusOK, &replicatorv1.CADDocument{Name: doc.Name, Text: doc.Text})
 		}
 		return err
 	})
@@ -181,40 +138,47 @@ func registerCADRoutes(mux *http.ServeMux, cad CAD, version string) {
 		return design(w, http.StatusOK, v, err)
 	})
 	handle("POST "+CADPath+"/{id}/steps", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
-		var in CADStep
-		if err := readCAD(w, r, &in); err != nil {
+		in := &replicatorv1.CADStepRequest{}
+		if err := readCAD(w, r, in); err != nil {
 			return err
 		}
-		out, err := cadStep(r.Context(), cad, c, id, in)
+		if in.GetArgs() == nil {
+			return domain.BadRequestf("args is missing")
+		}
+		args, err := protojson.Marshal(in.GetArgs())
+		if err != nil {
+			return err
+		}
+		out, err := cadStep(r.Context(), cad, c, id, in.GetGeneration(), in.GetStep(), in.GetOp(), args)
 		if err == nil {
-			writeJSON(w, http.StatusOK, out)
+			writeProto(w, http.StatusOK, cadStepResult(out))
 		}
 		return err
 	})
 	handle("POST "+CADPath+"/{id}/takeover", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
 		t, err := cad.Takeover(r.Context(), c, id)
 		if err == nil {
-			writeJSON(w, http.StatusOK, CADTakeover{t.Generation, t.PageToken})
+			writeProto(w, http.StatusOK, &replicatorv1.CADTakeover{Generation: t.Generation, PageToken: t.PageToken})
 		}
 		return err
 	})
 	handle("POST "+CADPath+"/{id}/save", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
-		var in CADGeneration
-		if err := readCAD(w, r, &in); err != nil {
+		in := &replicatorv1.CADGenerationRequest{}
+		if err := readCAD(w, r, in); err != nil {
 			return err
 		}
-		cp, err := cad.Save(r.Context(), c, id, in.Generation)
+		cp, err := cad.Save(r.Context(), c, id, in.GetGeneration())
 		if err == nil {
-			writeJSON(w, http.StatusOK, CADCheckpoint{cp.ID, cp.Step})
+			writeProto(w, http.StatusOK, &replicatorv1.CADCheckpoint{Id: cp.ID, Step: cp.Step})
 		}
 		return err
 	})
 	handle("POST "+CADPath+"/{id}/release", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
-		var in CADGeneration
-		if err := readCAD(w, r, &in); err != nil {
+		in := &replicatorv1.CADGenerationRequest{}
+		if err := readCAD(w, r, in); err != nil {
 			return err
 		}
-		if err := cad.Release(r.Context(), c.Caller, id, in.Generation); err != nil {
+		if err := cad.Release(r.Context(), c.Caller, id, in.GetGeneration()); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -232,14 +196,15 @@ func registerCADRoutes(mux *http.ServeMux, cad CAD, version string) {
 	})
 }
 
-func cadStep(ctx context.Context, cad CAD, c domain.Credential, id string, in CADStep) (*CADStepResult, error) {
-	command, err := domain.ParseCADCommand(in.Op, in.Args)
+// cadStep does one step. Arguments that do not fit the operation break the contract of
+// the route, so they are a bad request.
+func cadStep(ctx context.Context, cad CAD, c domain.Credential, id string, generation, number int64, op string, args json.RawMessage) (*service.CADStepResult, error) {
+	command, err := domain.ParseCADCommand(op, args)
+	if errors.Is(err, domain.ErrInvalidInput) {
+		return nil, domain.BadRequestf("%s", domain.PublicMessage(err))
+	}
 	if err != nil {
 		return nil, err
 	}
-	out, err := cad.Step(ctx, c, id, service.CADStep{Generation: in.Generation, Number: in.Step, Command: command})
-	if err != nil {
-		return nil, err
-	}
-	return &CADStepResult{Step: out.Number, Repeated: out.Repeated, Result: out.Result}, nil
+	return cad.Step(ctx, c, id, service.CADStep{Generation: generation, Number: number, Command: command})
 }
