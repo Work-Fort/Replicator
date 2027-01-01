@@ -318,6 +318,8 @@ describe('printers', () => {
       // A finger or a mouse drags it up and down, from end to end, and not once it is let go.
       const track = el.querySelector('[data-scrubber]') as HTMLElement;
       track.getBoundingClientRect = () => ({ top: 100, bottom: 515, height: 415 }) as DOMRect;
+      // The events made here have no active pointer behind them, which jsdom refuses to capture.
+      track.setPointerCapture = () => {};
       const point = async (type: string, clientY: number) => {
         track.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientY }));
         await settle();

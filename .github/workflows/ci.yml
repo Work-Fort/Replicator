@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NODE_VERSION: "24"
+  NODE_VERSION: "26"
   PNPM_VERSION: "12.31.0"
 
 jobs:
@@ -33,6 +33,42 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build ./...
+
+  # The store, the daemon and the end-to-end suite on PostgreSQL. Without the
+  # DSN these tests skip PostgreSQL or use SQLite. -count=1 because the build
+  # cache would otherwise answer for an older server.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: replicator
+          POSTGRES_PASSWORD: replicator
+          POSTGRES_DB: replicator_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U replicator -d replicator_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      REPLICATOR_TEST_POSTGRES_DSN: postgres://replicator:replicator@127.0.0.1:5432/replicator_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tests/e2e/go.sum
+      - run: go test -race -count=1 ./internal/infra/postgres ./cmd/daemon
+      - run: go vet ./... && go test -race -count=1 ./...
+        working-directory: tests/e2e
 
   # Runs the real SolidCraft editor in Chrome. Its build is downloaded, checked
   # against the checksum in bundle.go, and never part of this repository.
