@@ -17,10 +17,11 @@ const (
 	oidcAudience   = "scope-web"
 	oidcOperator   = "operator-0123456789-0123456789-0123"
 	oidcQueueToken = "planner-0123456789-0123456789-01234"
+	oidcClient     = "unified-0123456789-0123456789-01234"
 )
 
 // oidcAccess is the daemon's own access control, with an issuer, an operator
-// and a queue client that has every permission.
+// and a queue client and a unified client that have every permission.
 func oidcAccess(t *testing.T, iss *oidctest.Issuer, grants ...service.OIDCGrant) *service.AccessControl {
 	t.Helper()
 	access, err := service.NewAccessControl(oidcOperator, nil)
@@ -28,6 +29,9 @@ func oidcAccess(t *testing.T, iss *oidctest.Issuer, grants ...service.OIDCGrant)
 		t.Fatal(err)
 	}
 	if err := access.AddQueueClients(service.QueueClient{Name: "planner", Token: oidcQueueToken, Permissions: domain.QueuePermissions, Printers: []string{qPrinter}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := access.AddClients(service.Client{Name: "cad", Token: oidcClient, Permissions: append([]string{domain.PermStatusRead, domain.PermArtifactsRead}, domain.QueuePermissions...), Printers: []string{qPrinter}}); err != nil {
 		t.Fatal(err)
 	}
 	v, err := oidcauth.New(oidcauth.Config{Issuer: iss.URL, Audience: oidcAudience})
@@ -126,6 +130,7 @@ func TestNonHumanTokensDeniedOnHumanOnlyQueueRoutes(t *testing.T) {
 	}{
 		{"operator.token", oidcOperator, access, 403, true},
 		{"queue.clients", oidcQueueToken, access, 403, true},
+		{"auth.clients", oidcClient, access, 403, true},
 		{"loopback without tokens", "", open, 403, true},
 		{"agent", iss.Sign("rsa", with(oidctest.Claims{"sub": "agent-7", "type": "agent"})), access, 403, true},
 		{"service", iss.Sign("rsa", with(oidctest.Claims{"sub": "svc-1", "type": "service"})), access, 403, true},

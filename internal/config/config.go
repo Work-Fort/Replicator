@@ -117,6 +117,12 @@ const (
 	// at which printers. No token does what only a person may do. Its tokens
 	// count as the ones above. Secrets.
 	KeyQueueClients = "queue.clients"
+	// KeyClients + ".<name>.token", ".permissions" and ".printers" are the token
+	// of a caller that may use any of the status, the stored files and the print
+	// queues: what it may do, and at which printers ("unassigned": the files of
+	// none). No token does what only a person may do. Its tokens count as the
+	// ones above. Secrets.
+	KeyClients = "auth.clients"
 	// KeyActuationEnable lets the print queue move the live printer: upload and
 	// start what a person confirmed, pause, resume, cancel and stop. Unset or
 	// false: the daemon only reads from it.
@@ -200,7 +206,7 @@ const (
 
 // secretKeys are the keys that hold a secret. A file that sets one must not
 // be readable by anyone but its owner.
-var secretKeys = []string{KeyAccessCode, KeyOperatorToken, KeyStatusReaders, KeyArtifactClients, KeyQueueClients, KeySharkfinToken, KeyToken}
+var secretKeys = []string{KeyAccessCode, KeyOperatorToken, KeyStatusReaders, KeyArtifactClients, KeyQueueClients, KeyClients, KeySharkfinToken, KeyToken}
 
 // legacyEnv maps the environment variables that do not carry the REPLICATOR_ prefix
 // to their keys. They keep working beside the prefixed ones (REPLICATOR_SLICER),
