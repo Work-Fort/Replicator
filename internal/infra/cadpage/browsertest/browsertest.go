@@ -34,7 +34,7 @@ import (
 //
 //	CADLIVE_BROWSER=1 go test -run CADLive ./...
 //
-// They don't run in parallel: each editor holds a 277 MB wasm module and draws in
+// They don't run in parallel: each editor holds a 292 MB wasm module and draws in
 // software.
 func Require(t *testing.T) {
 	t.Helper()

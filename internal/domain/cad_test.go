@@ -85,6 +85,33 @@ func TestCheckCADStepRefusesEverythingElse(t *testing.T) {
 	refused("another operation", documents[3], documents[4], CADExtrude{Distance: 12, Operation: CADCut, Name: "Block"})
 }
 
+// A design that was stored before an upgrade of the editor comes back from the first
+// step in the new format, and with nothing else changed.
+func TestCheckCADStepAcceptsTheEditorsNewerFormat(t *testing.T) {
+	commands, documents := cadSteps(t)
+	in := func(d CADDocument, format string) CADDocument {
+		return CADDocument{d.Name, strings.Replace(d.Text, `"`+cadFormat+`"`, `"`+format+`"`, 1)}
+	}
+	for i, c := range commands {
+		before, after := documents[i], documents[i+1]
+		if err := CheckCADStep(in(before, "solidcraft/109"), after, c); err != nil {
+			t.Errorf("step %d, %s, from an older format: %v", i+1, c.Op(), err)
+		}
+		for _, formats := range [][2]string{
+			{cadFormat, "solidcraft/109"}, {cadFormat, "solidcraft/999"}, {"solidcraft/108", "solidcraft/109"},
+			{"solidcraft/999", cadFormat}, {"solidcraft/x", cadFormat},
+		} {
+			if err := CheckCADStep(in(before, formats[0]), in(after, formats[1]), c); !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("step %d, %s, from %s to %s: %v, want it refused", i+1, c.Op(), formats[0], formats[1], err)
+			}
+		}
+	}
+	renamed := CADDocument{"Untitled", strings.Replace(documents[2].Text, `"Base"`, `"Other"`, 1)}
+	if err := CheckCADStep(in(documents[2], "solidcraft/109"), renamed, CADView{View: "top"}); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("a newer format and a renamed feature: %v, want it refused", err)
+	}
+}
+
 func TestCADStateFollowsTheSteps(t *testing.T) {
 	commands, documents := cadSteps(t)
 	s := CADState{Document: documents[0]}

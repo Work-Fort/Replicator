@@ -5,10 +5,12 @@ package cadpage_test
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +42,8 @@ func TestCADLiveEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = bundle.Close() })
-	stage := cadpage.New(cadpage.Config{Editor: bundle, Bind: "127.0.0.1"})
+	stage := cadpage.New(cadpage.Config{Editor: bundle, Bind: "127.0.0.1",
+		Logger: slog.New(slog.NewTextHandler(t.Output(), nil))})
 	state := domain.CADState{Document: domain.EmptyCADDocument("Part")}
 	at, err := stage.Open(t.Context(), "a", state, 0, nil)
 	if err != nil {
@@ -96,6 +99,13 @@ func TestCADLiveEditor(t *testing.T) {
 	}
 	// The selection comes back with the design, and so does an open sketch. Chrome keeps a
 	// page that is left for its back button, which the headless shell of Chromium does not.
+	// What is stored by then is as an older editor left it, before an upgrade.
+	older := strings.Replace(state.Document.Text, `"solidcraft/110"`, `"solidcraft/109"`, 1)
+	if older == state.Document.Text {
+		t.Fatal("the editor writes another format than solidcraft/110")
+	}
+	state.Document.Text = older
+	stage.Settle("a", state)
 	again(false)
 	do(domain.CADSketchOnSelection{Name: "Boss sketch"})
 	again(true)

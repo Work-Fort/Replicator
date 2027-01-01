@@ -28,8 +28,10 @@ import (
 // MaxCADDocument is the editor's own limit on a design, in bytes.
 const MaxCADDocument = 16 << 20
 
-// cadFormat is the version of the design format that the editor writes.
-const cadFormat = "solidcraft/109"
+// cadFormat is the version of the design format that the editor writes. It changes
+// with the editor's release (BundleVersion in cadpage): a page answers every step in
+// its editor's format, so with another one here each step is refused.
+const cadFormat = "solidcraft/110"
 
 // CADDocument is a design as the editor exports it. Text is its JSON.
 type CADDocument struct {
@@ -116,7 +118,10 @@ func CheckCADStep(before, after CADDocument, c CADCommand) error {
 	if err != nil {
 		return err
 	}
-	for _, key := range []string{"format", "units", "params"} {
+	if !cadFormatFollows(top["format"], topNow["format"]) {
+		return errCADStep("format changed")
+	}
+	for _, key := range []string{"units", "params"} {
 		if !reflect.DeepEqual(top[key], topNow[key]) {
 			return errCADStep(key + " changed")
 		}
@@ -158,6 +163,24 @@ func CheckCADStep(before, after CADDocument, c CADCommand) error {
 		return checkCADFeature(last, c)
 	}
 	return nil
+}
+
+// cadFormatFollows reports whether a step may leave a design in the format now: the one
+// it had, or the editor's if it was stored by a release with an older editor.
+func cadFormatFollows(before, now any) bool {
+	if before == now {
+		return true
+	}
+	version := func(format any) int {
+		s, _ := format.(string)
+		n, err := strconv.Atoi(strings.TrimPrefix(s, "solidcraft/"))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	was := version(before)
+	return now == cadFormat && was > 0 && was < version(cadFormat)
 }
 
 func checkCADFeature(f cadObject, c CADCommand) error {
