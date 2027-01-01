@@ -1636,7 +1636,7 @@ reports fails the test. Linux-only.
 
 The live CAD designs are also tested in Chrome or Chromium with the real SolidCraft web
 editor, behind stand-ins for Pylon and Sharkfin. The first run downloads the editor's
-release (120 MB) to `.cache` and checks its checksum. Never commit it: its name and
+release (126 MB) to `.cache` and checks its checksum. Never commit it: its name and
 artwork have a licence of their own.
 
 ```sh

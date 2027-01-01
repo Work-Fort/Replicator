@@ -34,7 +34,7 @@ func TestCAD(t *testing.T) {
 			`{"generation":"1","step":"2","op":"view","args":{"view":"top"}}`, `{"step":"2","result":[1,{"ok":true}]}`, `"step": "2"`},
 		{[]string{"step", "cad_1", "finish_sketch", "--generation", "1", "--step", "2"}, "POST /v1/cad-designs/cad_1/steps",
 			`{"generation":"1","step":"2","op":"finish_sketch","args":{}}`, `{"step":"2"}`, `"step": "2"`},
-		{[]string{"document", "cad_1"}, "GET /v1/cad-designs/cad_1/document", ``, `{"name":"Part","text":"{\"format\":\"solidcraft/109\"}"}`, `"format": "solidcraft/109"`},
+		{[]string{"document", "cad_1"}, "GET /v1/cad-designs/cad_1/document", ``, `{"name":"Part","text":"{\"format\":\"solidcraft/110\"}"}`, `"format": "solidcraft/110"`},
 		{[]string{"end", "cad_1"}, "POST /v1/cad-designs/cad_1/end", `{}`, ``, ``},
 	} {
 		d.answer, d.status = c.answer, http.StatusOK

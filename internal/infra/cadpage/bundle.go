@@ -26,12 +26,12 @@ import (
 // their own licence (LICENSE-BRAND in its repository), which allows passing on
 // the unmodified build but not a changed one.
 const (
-	BundleVersion = "0.79.0"
+	BundleVersion = "0.80.0"
 	bundleRoot    = "solidcraft-web-" + BundleVersion
 	bundleFile    = bundleRoot + ".zip"
 	bundleURL     = "https://github.com/tangency-labs/solidcraft/releases/download/v" + BundleVersion + "/" + bundleFile
-	bundleSHA256  = "e66d268889e622cb31a46729126896ffba6f836fb4fec822ede4c6675b401500"
-	bundleSize    = 120225818
+	bundleSHA256  = "9bd8fc9ad4ae25ae430c7a0963d482872bd76d6ef725406c2aa81fb12a5ba731"
+	bundleSize    = 126395997
 )
 
 // FetchBundle returns the path of the upstream release archive in dir, and
@@ -142,7 +142,7 @@ func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Vary", "Accept-Encoding")
 
 	// The archive holds the files deflated, and gzip is deflate with a header
-	// and a trailer. So the wasm (277 MB, 90 MB deflated) is sent compressed
+	// and a trailer. So the wasm (292 MB, 105 MB deflated) is sent compressed
 	// without compressing it here.
 	if f.Method == zip.Deflate && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		raw, err := f.OpenRaw()

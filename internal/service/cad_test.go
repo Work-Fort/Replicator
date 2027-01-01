@@ -296,7 +296,7 @@ func TestCADStepRunsOnceInOrder(t *testing.T) {
 
 	// A page cannot slip in a design that the step does not make.
 	f.run = func(domain.CADState, domain.CADCommand) domain.CADDocument {
-		return domain.CADDocument{Name: "Bracket", Text: `{"format":"solidcraft/109","units":"mm","params":[],"features":[{"id":1,"type":"sketch","name":"x"}]}`}
+		return domain.CADDocument{Name: "Bracket", Text: `{"format":"solidcraft/110","units":"mm","params":[],"features":[{"id":1,"type":"sketch","name":"x"}]}`}
 	}
 	_, err = s.Step(ctx, agent, id, cadStep(1, 2))
 	cadWant(t, "a forged design", err, domain.ErrCADNoViewer)
