@@ -33,6 +33,13 @@
 // verbs are all it can do to a printer. Each is for one connection, by its
 // local_link_gen, runs once, and is never repeated.
 //
+// # Files
+//
+// Fetch downloads the file of an upload command from the storage, and gives it out
+// only once its size and SHA-256 are those of the command. It connects to public
+// addresses only. A storage on a private network needs the user's own word, in
+// FetchOptions.TrustedStorage.
+//
 // # Outcomes
 //
 // A verb ends with nil (the printer accepted it), ErrRefused (it answered that it

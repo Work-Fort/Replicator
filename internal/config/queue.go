@@ -34,6 +34,12 @@ func NewJobID() string { return "pjob_" + uuid.NewString() }
 // NewAttemptID returns a new random ID of one start.
 func NewAttemptID() string { return "attempt_" + uuid.NewString() }
 
+// NewBridgeSessionID returns a new random ID of one connection of a bridge.
+func NewBridgeSessionID() string { return "ws_" + uuid.NewString() }
+
+// NewCommandID returns a new random ID of one command to a bridge.
+func NewCommandID() string { return "cmd_" + uuid.NewString() }
+
 // Actuation reports whether the print queue may move the live printer. It is
 // off unless it is set.
 func Actuation() (bool, error) {

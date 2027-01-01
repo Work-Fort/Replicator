@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
@@ -15,10 +16,12 @@ const DefaultStatusMaxAge = time.Minute
 // see of the list and of each status is decided here. It holds feeds only,
 // and nothing that reaches a printer.
 type PrinterRegistry struct {
-	auth    domain.StatusReadAuthorizer
-	maxAge  time.Duration
-	tokens  pageTokens
-	ids     []string // sorted
+	auth   domain.StatusReadAuthorizer
+	maxAge time.Duration
+	tokens pageTokens
+
+	mu      sync.RWMutex // of the two below
+	ids     []string     // sorted
 	entries map[string]printerEntry
 }
 
@@ -36,12 +39,13 @@ func NewPrinterRegistry(auth domain.StatusReadAuthorizer, maxAge time.Duration) 
 	return &PrinterRegistry{auth: auth, maxAge: maxAge, tokens: newPageTokens(), entries: map[string]printerEntry{}}
 }
 
-// Add registers a printer and the feed that holds its status. All printers
-// are added before the registry is read.
+// Add registers a printer and the feed that holds its status.
 func (r *PrinterRegistry) Add(info domain.PrinterInfo, feed *StatusFeed) error {
 	if err := domain.CheckPrinterID(info.ID); err != nil {
 		return err
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, ok := r.entries[info.ID]; ok {
 		return domain.Invalidf("printer ID %q is given twice", info.ID)
 	}
@@ -49,6 +53,16 @@ func (r *PrinterRegistry) Add(info domain.PrinterInfo, feed *StatusFeed) error {
 	r.ids = append(r.ids, info.ID)
 	slices.Sort(r.ids)
 	return nil
+}
+
+// Rename gives a printer another display name.
+func (r *PrinterRegistry) Rename(id, name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[id]; ok {
+		e.info.DisplayName = name
+		r.entries[id] = e
+	}
 }
 
 // PrinterSummary is a printer in the list.
@@ -80,6 +94,8 @@ func (r *PrinterRegistry) List(ctx context.Context, c domain.Caller, size int, t
 		}
 	}
 	var page PrinterPage
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	for _, id := range r.ids {
 		if id <= after || !r.auth.MayReadStatus(ctx, c, id) {
 			continue
@@ -99,7 +115,9 @@ func (r *PrinterRegistry) List(ctx context.Context, c domain.Caller, size int, t
 // read it.
 func (r *PrinterRegistry) Status(ctx context.Context, c domain.Caller, id string) (domain.PrinterReading, error) {
 	allowed := r.auth.MayReadStatus(ctx, c, id)
+	r.mu.RLock()
 	e, ok := r.entries[id]
+	r.mu.RUnlock()
 	if !allowed || !ok {
 		return domain.PrinterReading{}, domain.ErrPrinterNotFound
 	}

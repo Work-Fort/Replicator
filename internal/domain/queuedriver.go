@@ -204,6 +204,9 @@ type StartReply struct {
 	// Lost: the answer was lost or cannot be understood. A late one can still
 	// follow.
 	Lost bool
+	// NotSent: it has turned out for certain that no part of the start got to the
+	// printer.
+	NotSent bool
 	// Accepted is false when the printer refused the start.
 	Accepted bool
 	// PrinterJobUUID is the printer's own ID of the print, "" if it gave none.
@@ -227,6 +230,10 @@ func AttemptOfFilename(name string) string {
 	}
 	return id
 }
+
+// CheckAttemptID reports whether id is one that a start can have: "attempt_" and a
+// UUID.
+func CheckAttemptID(id string) bool { return id != "" && AttemptOfFilename(AttemptFilename(id)) == id }
 
 // QueueDriver is what the print queue needs of a printer to move it. A live
 // printer gets one only where the configuration asks for it.

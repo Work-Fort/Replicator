@@ -82,6 +82,10 @@ const (
 	ReasonUnreachable    LinkReason = "unreachable"
 	ReasonDisconnected   LinkReason = "disconnected"
 	ReasonConfigError    LinkReason = "config_error"
+	// The next two come from a bridge only: another device answers in the
+	// printer's place, or nothing there says that it is the printer.
+	ReasonSerialMismatch     LinkReason = "serial_mismatch"
+	ReasonEndpointUnverified LinkReason = "endpoint_unverified"
 )
 
 // LinkReasonOf maps an error of the printer connection to its code, or to
@@ -195,6 +199,9 @@ type PrinterReading struct {
 // what the printer reported at all: a field that is missing there is nil,
 // never 0.
 func TelemetryOf(st *Status) Telemetry {
+	if st.Bridge != nil {
+		return st.Bridge.Telemetry
+	}
 	ms, ps := st.MachineStatus, st.PrintStatus
 	t := Telemetry{
 		State:   sharedState(ms),

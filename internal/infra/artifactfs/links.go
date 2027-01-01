@@ -24,12 +24,19 @@ import (
 // What the URL does not show (the digest, the content type, the filename)
 // comes from the artifact's record when the link is used, so a link is no
 // good for a record that says something else.
+//
+// A link for one start ends in &attempt=<attempt ID>, which the MAC covers too, and
+// with it the name that the file has on the printer.
 
-func (s *Storage) sign(a *domain.Artifact, d domain.Disposition, expires string) []byte {
+func (s *Storage) sign(a *domain.Artifact, d domain.Disposition, expires, attemptID string) []byte {
 	m := hmac.New(sha256.New, s.key)
+	tag, filename := "replicator-artifact-link-v1", a.Filename
+	if attemptID != "" {
+		tag, filename = "replicator-attempt-link-v1:"+attemptID, domain.AttemptFilename(attemptID)
+	}
 	for _, f := range []string{
-		"replicator-artifact-link-v1", http.MethodGet, a.Version, a.SHA256, strconv.FormatInt(a.SizeBytes, 10),
-		string(a.Kind), a.ContentType, a.Filename, string(d), expires,
+		tag, http.MethodGet, a.Version, a.SHA256, strconv.FormatInt(a.SizeBytes, 10),
+		string(a.Kind), a.ContentType, filename, string(d), expires,
 	} {
 		// With its length, so that no two rows of fields read the same.
 		_, _ = fmt.Fprintf(m, "%d:%s\n", len(f), f)
@@ -46,9 +53,16 @@ func (s *Storage) SignDownload(_ context.Context, g domain.DownloadGrant) (strin
 			return "", time.Time{}, domain.BadRequestf("the request's Host header is no address for a link")
 		}
 	}
+	attempt := ""
+	if g.AttemptID != "" {
+		if !domain.CheckAttemptID(g.AttemptID) {
+			return "", time.Time{}, domain.Invalidf("not the ID of an attempt")
+		}
+		attempt = "&attempt=" + g.AttemptID
+	}
 	expires := strconv.FormatInt(g.ExpiresAt.Unix(), 10)
-	sig := base64.RawURLEncoding.EncodeToString(s.sign(&g.Artifact, g.Disposition, expires))
-	return base + s.cfg.Path + g.Artifact.Version + "/" + string(g.Disposition) + "?expires=" + expires + "&signature=" + sig,
+	sig := base64.RawURLEncoding.EncodeToString(s.sign(&g.Artifact, g.Disposition, expires, g.AttemptID))
+	return base + s.cfg.Path + g.Artifact.Version + "/" + string(g.Disposition) + "?expires=" + expires + "&signature=" + sig + attempt,
 		time.Unix(g.ExpiresAt.Unix(), 0).UTC(), nil
 }
 
@@ -59,9 +73,14 @@ func (s *Storage) verify(r *http.Request) (*domain.Artifact, domain.Disposition,
 	if !ok || !versionPattern.MatchString(version) || d != domain.Attachment && d != domain.Inline {
 		return nil, "", nil
 	}
-	// Exactly the two parameters, once each: nothing can come along.
+	// Exactly the two parameters, or the three of a link for one start, once each:
+	// nothing can come along.
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q) != 2 || len(q["expires"]) != 1 || len(q["signature"]) != 1 {
+	want, attempt := 2, ""
+	if len(q["attempt"]) == 1 && domain.CheckAttemptID(q.Get("attempt")) {
+		want, attempt = 3, q.Get("attempt")
+	}
+	if err != nil || len(q) != want || len(q["expires"]) != 1 || len(q["signature"]) != 1 {
 		return nil, "", nil
 	}
 	sig, err := base64.RawURLEncoding.Strict().DecodeString(q.Get("signature"))
@@ -75,13 +94,18 @@ func (s *Storage) verify(r *http.Request) (*domain.Artifact, domain.Disposition,
 	if err != nil {
 		return nil, "", err
 	}
-	if !hmac.Equal(sig, s.sign(a, d, q.Get("expires"))) {
+	if !hmac.Equal(sig, s.sign(a, d, q.Get("expires"), attempt)) {
 		return nil, "", nil
 	}
 	// It is signed, so it is a number.
 	expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
 	if err != nil || !s.cfg.Now().Before(time.Unix(expires, 0)) {
 		return nil, "", nil
+	}
+	if attempt != "" {
+		named := *a
+		named.Filename = domain.AttemptFilename(attempt)
+		a = &named
 	}
 	return a, d, nil
 }

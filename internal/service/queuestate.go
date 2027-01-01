@@ -20,6 +20,8 @@ import (
 type queuePrinter struct {
 	info   domain.PrinterInfo
 	driver domain.QueueDriver // nil: nothing can move the printer
+	// bridged: the printer is reached through a bridge.
+	bridged bool
 
 	ops    chan struct{}  // holds one token while free
 	writer chan struct{}  // the same, for the writes that prepare a start
@@ -42,10 +44,12 @@ type queuePrinter struct {
 	// number, 0 until that is known.
 	link, conn uint64
 	up         bool
-	obs        domain.DriverObservation
-	observed   bool // obs is of this connection
-	obsAt      time.Time
-	obsSeq     uint64
+	// control: the printer may be moved. Only for a bridged one is it ever false.
+	control  bool
+	obs      domain.DriverObservation
+	observed bool // obs is of this connection
+	obsAt    time.Time
+	obsSeq   uint64
 	// base is the last observation that was not of the driver's own upload.
 	base domain.DriverObservation
 	// changes counts everything that can end a pause, and breaks everything that
@@ -104,7 +108,7 @@ type queueEvent struct {
 
 func newQueuePrinter(info domain.PrinterInfo, driver domain.QueueDriver) *queuePrinter {
 	p := &queuePrinter{
-		info: info, driver: driver, ops: make(chan struct{}, 1), writer: make(chan struct{}, 1),
+		info: info, driver: driver, control: true, ops: make(chan struct{}, 1), writer: make(chan struct{}, 1),
 		kick: make(chan struct{}, 1), work: make(chan *dispatch, 8), changed: make(chan struct{}),
 	}
 	p.ops <- struct{}{}
@@ -144,7 +148,7 @@ func (p *queuePrinter) endLive(state domain.ChallengeState) {
 // SetLink records a change of a printer's connection (WatchConfig.OnLink). A
 // printer without a driver is not followed.
 func (q *QueueService) SetLink(printerID string, s domain.LinkState) {
-	p := q.printers[printerID]
+	p := q.printer(printerID)
 	if p == nil || p.driver == nil {
 		return
 	}
@@ -156,6 +160,9 @@ func (q *QueueService) SetLink(printerID string, s domain.LinkState) {
 	if p.up {
 		p.up = false
 		p.add(queueEvent{kind: eventDown, sent: p.dispatch != nil && p.dispatch.sent})
+		if p.bridged {
+			p.endLive(domain.ChallengeInvalidated)
+		}
 	} else if !s.Up() {
 		return
 	}
@@ -170,10 +177,62 @@ func (q *QueueService) SetLink(printerID string, s domain.LinkState) {
 	p.notify()
 }
 
+// SetControl says whether a bridged printer may be moved. While it may not, it is
+// never ready. Taking that back ends what a person was asked to confirm, and a
+// start that was not sent yet.
+func (q *QueueService) SetControl(printerID string, allowed bool) {
+	p := q.printer(printerID)
+	if p == nil || !p.bridged {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.control == allowed {
+		return
+	}
+	p.control = allowed
+	if !allowed {
+		p.changes++
+		p.breaks++
+		p.endLive(domain.ChallengeInvalidated)
+		if p.dispatch != nil && !p.dispatch.sent && p.dispatch.cancel != nil {
+			p.dispatch.cancel()
+		}
+	}
+	p.notify()
+}
+
+// NewConnection gives a new connection of a bridged printer's bridge its number,
+// which ends everything that was for an earlier one. The printer's own link is not
+// up yet: SetLink gives that a number, too.
+func (q *QueueService) NewConnection(ctx context.Context, printerID string) (uint64, error) {
+	p := q.printer(printerID)
+	if p == nil {
+		return 0, domain.ErrPrinterNotFound
+	}
+	p.mu.Lock()
+	p.changes++
+	p.breaks++
+	p.endLive(domain.ChallengeInvalidated)
+	p.mu.Unlock()
+	conn := uint64(0)
+	err := q.locked(ctx, p, func(sight) error {
+		return q.update(ctx, p, change{action: "bridge_connected", actor: domain.DaemonActor}, func(tx *domain.QueueTx) error {
+			tx.ConnGen++
+			conn = tx.ConnGen
+			if tx.Challenge != nil {
+				tx.Challenge.State = domain.ChallengeInvalidated
+			}
+			return nil
+		})
+	})
+	return conn, err
+}
+
 // ObserveFrom takes a status that came over connection link
 // (WatchConfig.OnStatus). One of a connection that is over is dropped.
 func (q *QueueService) ObserveFrom(printerID string, link uint64, st *domain.Status) {
-	p := q.printers[printerID]
+	p := q.printer(printerID)
 	if p == nil || p.driver == nil || st == nil {
 		return
 	}
@@ -226,13 +285,13 @@ func (p *queuePrinter) stop(actor domain.Actor) {
 // sight is what was known of a printer at one moment.
 type sight struct {
 	link, conn      uint64
-	fresh           bool
+	fresh, control  bool
 	obs             domain.DriverObservation
 	changes, breaks uint64
 	endedByPrinter  string
 }
 
-func (s sight) startReady() bool { return s.fresh && s.obs.StartReady() }
+func (s sight) startReady() bool { return s.fresh && s.control && s.obs.StartReady() }
 
 // isFresh reports whether obs is current. The caller holds mu.
 func (p *queuePrinter) isFresh(now time.Time, maxAge time.Duration) bool {
@@ -251,7 +310,7 @@ func (p *queuePrinter) look(now time.Time, maxAge time.Duration) sight {
 // sight is look for a caller that holds mu.
 func (p *queuePrinter) sight(now time.Time, maxAge time.Duration) sight {
 	return sight{
-		link: p.link, conn: p.conn, fresh: p.isFresh(now, maxAge), obs: p.obs,
+		link: p.link, conn: p.conn, fresh: p.isFresh(now, maxAge), control: p.control, obs: p.obs,
 		changes: p.changes, breaks: p.breaks, endedByPrinter: p.endedByPrinter,
 	}
 }
@@ -300,7 +359,7 @@ func (p *queuePrinter) view(j *domain.PrintJob, version int64, now time.Time, ma
 	v := &JobView{PrintJob: *j, QueueVersion: version}
 	match, _ := p.obs.Correlation(j, false)
 	if j.Status == domain.JobPaused && j.PauseGen != 0 && !j.PauseConsumed && j.PauseConn == p.conn &&
-		p.isFresh(now, maxAge) && p.obs.Resumable() && match {
+		p.control && p.isFresh(now, maxAge) && p.obs.Resumable() && match {
 		v.Pause = &JobPause{PauseGeneration: j.PauseGen, ConnectionGeneration: j.PauseConn}
 	}
 	return v
@@ -483,6 +542,9 @@ func (q *QueueService) apply(ctx context.Context, p *queuePrinter, e queueEvent)
 		p.mu.Lock()
 		if p.up && p.link == e.link {
 			p.conn = conn
+			if d, ok := p.driver.(domain.ConnectionObserver); ok {
+				d.ConnectionStored(e.link, conn)
+			}
 			p.notify()
 		}
 		p.mu.Unlock()
@@ -491,6 +553,9 @@ func (q *QueueService) apply(ctx context.Context, p *queuePrinter, e queueEvent)
 	case eventDown:
 		c.action = "link_lost"
 		if err := q.update(ctx, p, c, func(tx *domain.QueueTx) error {
+			if p.bridged {
+				tx.ConnGen++
+			}
 			h := tx.Head()
 			switch {
 			case h == nil:
@@ -650,7 +715,7 @@ func (q *QueueService) applyObserved(ctx context.Context, p *queuePrinter, o dom
 // happened, and what a person was shown before is over.
 func (q *QueueService) Recover(ctx context.Context) error {
 	var errs []error
-	for _, p := range q.printers {
+	for _, p := range q.all() {
 		errs = append(errs, q.update(ctx, p, change{action: "restarted", actor: domain.DaemonActor}, func(tx *domain.QueueTx) error {
 			if tx.Challenge != nil {
 				tx.Challenge.State = domain.ChallengeInvalidated
@@ -680,7 +745,7 @@ func (q *QueueService) Recover(ctx context.Context) error {
 // Recover makes unknown.
 func (q *QueueService) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	for _, p := range q.printers {
+	follow := func(p *queuePrinter) {
 		wg.Go(func() {
 			tick := time.NewTicker(time.Second) // an expired challenge, and what could not be stored
 			defer tick.Stop()
@@ -707,5 +772,15 @@ func (q *QueueService) Run(ctx context.Context) {
 			}
 		})
 	}
+	q.mu.Lock()
+	for _, p := range q.printers {
+		follow(p)
+	}
+	q.follow = follow
+	q.mu.Unlock()
+	<-ctx.Done()
+	q.mu.Lock()
+	q.follow = nil // no more of them while the others are waited for
+	q.mu.Unlock()
 	wg.Wait()
 }

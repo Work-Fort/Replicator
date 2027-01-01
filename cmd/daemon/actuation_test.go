@@ -41,6 +41,7 @@ func cc2State(state domain.MachineState, sub int, file string) string {
 // person who is signed in at an OIDC issuer.
 type cc2Rig struct {
 	*testDaemon
+	iss    *oidctest.Issuer
 	person string
 
 	mu    sync.Mutex
@@ -48,6 +49,12 @@ type cc2Rig struct {
 }
 
 func startCC2(t *testing.T, mod func(*ServerConfig)) *cc2Rig {
+	t.Helper()
+	return startCC2At(t, oidctest.New(t), mod)
+}
+
+// startCC2At is startCC2 with an issuer that there is already.
+func startCC2At(t *testing.T, iss *oidctest.Issuer, mod func(*ServerConfig)) *cc2Rig {
 	t.Helper()
 	r := &cc2Rig{files: map[string]string{}}
 	uploads := &httpService{upload: func(w http.ResponseWriter, req *http.Request) {
@@ -58,7 +65,7 @@ func startCC2(t *testing.T, mod func(*ServerConfig)) *cc2Rig {
 		_, _ = io.WriteString(w, `{"error_code":0}`)
 	}}
 	port := uploads.start(t)
-	iss := oidctest.New(t)
+	r.iss = iss
 	r.testDaemon = startDaemonWith(t, cc2State(domain.StateIdle, 0, ""), nil, func(cfg *ServerConfig) {
 		cfg.PrinterID, cfg.PrinterHTTPPort = "prt_real", port
 		cfg.StatusMaxAge = 4 * time.Second // the status is read again every 1.3 s
@@ -126,7 +133,9 @@ func (r *cc2Rig) want(status, want int) {
 }
 
 // enqueue uploads a G-code file and adds a job for it.
-func (r *cc2Rig) enqueue() string {
+func (r *cc2Rig) enqueue() string { return r.enqueueOn("prt_real") }
+
+func (r *cc2Rig) enqueueOn(printerID string) string {
 	r.t.Helper()
 	const boundary = "xxBOUNDARYxx"
 	form := "--" + boundary + "\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nARTIFACT_KIND_GCODE\r\n" +
@@ -135,7 +144,7 @@ func (r *cc2Rig) enqueue() string {
 	files := &replicatorv1.ListArtifactsResponse{}
 	r.want(r.do(http.MethodGet, "/v1/artifacts", nil, files), 200)
 	out := &replicatorv1.PrintJobResponse{}
-	r.want(r.do(http.MethodPost, "/v1/printers/prt_real/jobs", map[string]any{
+	r.want(r.do(http.MethodPost, "/v1/printers/"+printerID+"/jobs", map[string]any{
 		"printable_artifact_id": files.GetArtifacts()[0].GetArtifactId(),
 		"options": map[string]any{
 			"bed_type": "Smooth Plate", "bed_leveling": true, "timelapse": true,

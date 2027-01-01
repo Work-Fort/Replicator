@@ -236,6 +236,9 @@ type DownloadGrant struct {
 	// Host is the host the caller reached Replicator at. A storage that has
 	// an address of its own ignores it.
 	Host string
+	// AttemptID, if set, makes it the link for one start: it is good for that
+	// attempt only, and the file has the attempt's name (AttemptFilename).
+	AttemptID string
 }
 
 // ArtifactStoragePort keeps the artifacts' bytes, each version once and

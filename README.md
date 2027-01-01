@@ -117,7 +117,7 @@ So the environment beats the files, and both beat a flag.
 | `status.readers.<name>.token`, `.printers` | `REPLICATOR_STATUS_READERS_<NAME>_TOKEN`, `..._PRINTERS` | none | none | Daemon. A caller that may only read the status of the printers listed. A secret. |
 | `artifact.clients.<name>.token`, `.permissions`, `.printers` | `REPLICATOR_ARTIFACT_CLIENTS_<NAME>_TOKEN`, ... | none | none | Daemon. A caller that may only use the stored files: what it may do, and with the files of which printers (see "Stored files"). A secret. |
 | `queue.clients.<name>.token`, `.permissions`, `.printers` | `REPLICATOR_QUEUE_CLIENTS_<NAME>_TOKEN`, ... | none | none | Daemon. A caller that may only use the print queues of the printers listed, as far as its permissions go (see "Print queues"). A secret. |
-| `actuation.enable` | `REPLICATOR_ACTUATION_ENABLE` | none | `false` | Daemon. Lets the print queue move the live printer: upload and start what a person confirmed, pause, resume, cancel and stop (see "Moving the live printer"). |
+| `actuation.enable` | `REPLICATOR_ACTUATION_ENABLE` | none | `false` | Daemon. Lets the print queue move the live printer: upload and start what a person confirmed, pause, resume, cancel and stop (see "Moving the live printer"). Bridged printers need it too (see "Bridged printers"). |
 | `auth.oidc.issuer` | `REPLICATOR_AUTH_OIDC_ISSUER` | none | none | Daemon. The OpenID Connect issuer (Scope, Passport) whose signed tokens are accepted: the exact `iss`. It is what lets people sign in (see "People who sign in"). |
 | `auth.oidc.jwks_url` | `REPLICATOR_AUTH_OIDC_JWKS_URL` | none | from `<issuer>/.well-known/openid-configuration` | Daemon. Where the issuer's keys are. |
 | `auth.oidc.audience` | `REPLICATOR_AUTH_OIDC_AUDIENCE` | none | any | Daemon. The `aud` a token must have. Set it where the issuer makes tokens for other services too. |
@@ -284,8 +284,8 @@ auth:
 ```
 
 - Without a grant a caller may do nothing. Grants that fit the same caller add up.
-  The permissions are `status:read` and those under "Stored files" and "Print
-  queues"; `"*"` is all of them. None gives the rest of the API, which stays the
+  The permissions are `status:read`, `printer:bridge` (see "Bridged printers") and
+  those under "Stored files" and "Print queues"; `"*"` is all of them. None gives the rest of the API, which stays the
   operator's.
 - The signature (RS256, ES256 or EdDSA), `iss`, `exp`, `nbf`, `sub` and, where
   configured, `aud` are checked. The keys are fetched when they are first needed,
@@ -325,6 +325,7 @@ but a read.
 | `GET` | `/v1/status` | The printer's merged status and the connection state. With `after=<seq>&wait=<seconds, up to 10>` a long poll: held until something changes. With `refresh=true` the daemon fetches the full status from the printer first. |
 | `GET` | `/v1/printers` | The printers the caller may read (`page_size` 1 to 200, default 50; `page_token`) |
 | `GET` | `/v1/printers/{printer_id}/status` | One printer's status: the link, how fresh the observation is and when it was made, the state, temperatures and progress |
+| `GET` | `/v1/bridge` | WebSocket: connects a printer on a user's own network (see "Bridged printers") |
 | `GET` | `/ui/health` | The service manifest (`workfort.common.v1.ServiceManifest`); 267: healthy, without a UI |
 | `GET` | `/v1/files` | A page of the printer's files (`storage=local\|usb`, `offset`, `limit`) |
 | `GET` | `/v1/files/detail` | One file's details and the filaments it uses (`name`, `storage`, `dir`) |
@@ -360,7 +361,8 @@ but a read.
 - `state` is `OFFLINE` whenever the link is not up. `IDLE` does **not** mean
   that the bed is clear.
 - `link.reason` is one of `timeout`, `unauthorized`, `too_many_clients`,
-  `unreachable`, `disconnected`, `config_error`, or left out.
+  `unreachable`, `disconnected`, `config_error`, or left out; for a bridged printer
+  also `serial_mismatch` and `endpoint_unverified`.
 
 The video download is 200 with the file (its printer path in
 `X-Replicator-Video-Path`), or an error response if it failed before the first
@@ -533,6 +535,56 @@ to print. Back up the database before you turn it on.
 
 The start, pause, resume, cancel and stop commands have been tested against the
 fake printer only, not against a real one.
+
+#### Bridged printers
+
+A printer on a user's own network can have a queue here without the daemon ever
+reaching that network. Scope Desktop runs the printer's driver on the user's
+machine and connects out to `GET /v1/bridge`, a WebSocket with the frames of
+`workfort.replicator.v1` (`bridge.proto`). There it is from the next status on: in
+`/v1/printers`, with its status, and with a queue.
+
+```yaml
+# config.yaml of the daemon
+actuation:
+  enable: true                        # without it, bridged printers are read-only
+artifact:
+  url: https://replicator.example.com # where the bridges fetch files
+auth:
+  oidc:
+    issuer: https://id.example.com
+    grants:
+      - subject: usr_example
+        printers: ["*", unassigned]
+        permissions: [status:read, printer:bridge, queue:read, queue:enqueue, queue:confirm_start]
+```
+
+- **Who**: a caller of `auth.oidc.issuer` with `printer:bridge` for that printer ID,
+  by `Authorization: Bearer` only. A cookie, the operator's token and the clients of
+  the configuration do not count. The token is checked when the bridge connects.
+- **Whose**: the first who bridges a printer ID owns it for good, by issuer and
+  subject. Anybody else is refused, and so is the ID of a printer that the daemon
+  has itself. Owning a printer gives no other permission: to see its status and use
+  its queue takes a grant too, and others can have one.
+- **What the daemon does not get**: the printer's address, serial number and access
+  code. The contract has no field for them. A frame with an unknown field ends the
+  connection, as does a name that looks like an address or a serial number.
+- **What it can ask for**: to upload the file of one start, to set auto-refill, to
+  start, pause, resume, cancel and stop. Nothing else, and only while the owner
+  allows control in Scope.
+- **Files** do not go over the WebSocket. The bridge gets a signed link, good for one
+  start and for a short time, and checks the size and SHA-256 before it writes
+  anything to the printer. It fetches from a storage on a private network only if
+  the user trusted that storage in Scope.
+- **Connections**: one per printer. A new one of the owner replaces the one before.
+  Every new WebSocket, and every new connection between Scope and the printer, ends
+  a confirmation that was under way. If one of them drops after a start was sent, the
+  job is `DISPATCH_UNKNOWN` until a person has looked.
+- A bridge that connects, and whatever it reports, never says that the bed is clear.
+
+The close codes are 1008 (`access_denied`, `bad_frame`), 1009 (a frame of more than
+64 KiB), 4409 (`replaced`: do not connect again by yourself), 1001 (the daemon stops)
+and 1013 (try again later).
 
 ### What is denied
 
@@ -1132,7 +1184,8 @@ internal/
                                     (the maintenance reminder), NotifyService (the
                                     notifications; only started with a notifier),
                                     ArtifactService (the stored files: who may do what,
-                                    links, limits, storage usage)
+                                    links, limits, storage usage), BridgeService (the
+                                    printers on users' own networks)
                         not wired   PrintService (idle check, start), JobService (slice,
                                     upload, start), MachineService, ReceiveService (uploads)
   infra/
@@ -1174,6 +1227,8 @@ tests/e2e/            end-to-end tests of the built binary (a module of its own)
 | `QueueStore` | the print queues, the confirmations and their audit log | `sqlite.Store`, `postgres.Store` |
 | `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage` |
 | `QueueDriver` | uploads a file, starts, pauses, resumes, cancels and stops | `printer.QueueDriver`, with `actuation.enable` only; `fakeprinter.Machine` in tests |
+| `ArtifactUploader`, `ConnectionObserver` | a `QueueDriver` whose printer side fetches files itself; one that is told its connection's stored generation | `service.BridgeService`'s printers |
+| `BridgeStore`, `BridgeAuthorizer` | the bridged printers and whose they are; who may bridge one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
 | `ArtifactStoragePort` | the bytes of the stored files, and signed links to them; an S3 bucket would be another adapter | `artifactfs.Storage` |
 | `ArtifactStore` | the stored files' records | `sqlite.Store`, `postgres.Store` |
 | `ArtifactAuthorizer`, `StorageUsageAuthorizer` | what a caller may do with the stored files, and learn of the storage | `service.AccessControl` |
@@ -1249,7 +1304,8 @@ in its configuration (`cmd/daemon/statusonly_test.go`), and the built binary
 (`tests/e2e/statusonly_test.go`). They check every method the fake printer was
 sent against the list of the reading ones. What `actuation.enable` allows is in
 `cmd/daemon/actuation_test.go`: a print from the confirmation to its end, and the
-fence of one that ends without a word.
+fence of one that ends without a word. The bridge is tested there with a fake of
+Scope Desktop (`cmd/daemon/bridge_test.go`).
 
 The end-to-end tests in [`tests/e2e`](tests/e2e) are a module of their own,
 so that `go test ./...` stays quick. They build `replicator` with the race detector

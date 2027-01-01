@@ -318,6 +318,49 @@ func TestLinkRefusals(t *testing.T) {
 	}
 }
 
+// A link for one start is for its attempt alone, and the file has the name that it
+// gets on the printer.
+func TestAttemptLink(t *testing.T) {
+	const attempt, other = "attempt_01234567-89ab-4def-8123-456789abcdef", "attempt_00000000-0000-4000-8000-000000000000"
+	r := newRig(t)
+	a := r.put(domain.ArtifactGCode, "part.gcode", "text/x.gcode", "G28\n")
+	sign := func(id string) (string, error) {
+		l, _, err := r.s.SignDownload(t.Context(), domain.DownloadGrant{
+			Artifact: *a, Disposition: domain.Attachment, ExpiresAt: r.now.Add(time.Minute), Host: strings.TrimPrefix(r.srv.URL, "http://"), AttemptID: id,
+		})
+		return l, err
+	}
+	link, err := sign(attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := r.do(http.MethodGet, link)
+	if resp.StatusCode != http.StatusOK || body != "G28\n" || resp.Header.Get("Content-Disposition") != "attachment; filename="+attempt+".gcode" {
+		t.Errorf("HTTP %d %q, headers %v", resp.StatusCode, body, resp.Header)
+	}
+	plain := r.link(a, domain.Attachment, r.now.Add(time.Minute))
+	for name, l := range map[string]string{
+		"another attempt":              strings.Replace(link, attempt, other, 1),
+		"without the attempt":          strings.Replace(link, "&attempt="+attempt, "", 1),
+		"two attempts":                 link + "&attempt=" + attempt,
+		"an attempt that is none":      strings.Replace(link, attempt, "attempt_1", 1),
+		"more":                         link + "&a=1",
+		"an attempt on a plain link":   plain + "&attempt=" + attempt,
+		"an empty one on a plain link": plain + "&attempt=",
+	} {
+		if resp, _ := r.do(http.MethodGet, l); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: HTTP %d", name, resp.StatusCode)
+		}
+	}
+	r.now = r.now.Add(time.Minute)
+	if resp, _ := r.do(http.MethodGet, link); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("after its time: HTTP %d", resp.StatusCode)
+	}
+	if l, err := sign("attempt_1&x=y"); err == nil {
+		t.Errorf("a link for an attempt that is none: %s", l)
+	}
+}
+
 func TestStage(t *testing.T) {
 	r := newRig(t)
 	entries := func(dir string) int {

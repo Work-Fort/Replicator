@@ -20,8 +20,8 @@ type OIDCGrant struct {
 	// Printers are the printers the permissions are for. Everything is all of
 	// them, and UnassignedFiles the files that belong to none.
 	Printers []string
-	// Permissions are some of domain.PermStatusRead, domain.QueuePermissions
-	// and those of the files, or Everything.
+	// Permissions are some of domain.PermStatusRead, domain.PermPrinterBridge,
+	// domain.QueuePermissions and those of the files, or Everything.
 	Permissions []string
 }
 
@@ -33,7 +33,7 @@ func (g OIDCGrant) check() error {
 		return domain.Invalidf("the grant of %q has no permissions", g.Subject)
 	}
 	for _, p := range g.Permissions {
-		if p != Everything && p != domain.PermStatusRead && !slices.Contains(artifactPermissions, p) && !slices.Contains(domain.QueuePermissions, p) {
+		if p != Everything && p != domain.PermStatusRead && p != domain.PermPrinterBridge && !slices.Contains(artifactPermissions, p) && !slices.Contains(domain.QueuePermissions, p) {
 			return domain.Invalidf("the grant of %q: %q is no permission", g.Subject, p)
 		}
 	}
@@ -94,7 +94,20 @@ func (a *AccessControl) granted(c domain.Caller, permission string) domain.Artif
 	return out
 }
 
+// MayBridge implements domain.BridgeAuthorizer. A caller of the configuration, the
+// operator too, has no identity that a printer could belong to.
+func (a *AccessControl) MayBridge(_ context.Context, c domain.Caller, printerID string) bool {
+	if c.Issuer == "" || c.Subject == "" {
+		return false
+	}
+	if printerID == "" {
+		return a.may(c, domain.PermPrinterBridge)
+	}
+	return a.granted(c, domain.PermPrinterBridge).Covers(printerID)
+}
+
 var _ interface {
+	domain.BridgeAuthorizer
 	domain.QueueAuthorizer
 	domain.StatusReadAuthorizer
 	Authenticate(ctx context.Context, token string) (domain.Caller, error)

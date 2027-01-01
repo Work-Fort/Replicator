@@ -40,6 +40,8 @@ type LinkState struct {
 	// Err is why the link is down (the dial error, or what dropped the
 	// connection). Nil otherwise.
 	Err error
+	// Reason is why the link is down where only the code is known, not an error.
+	Reason LinkReason
 }
 
 // Up reports whether the connection is open.

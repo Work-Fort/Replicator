@@ -40,6 +40,9 @@ type Config struct {
 	// Queue is the print queues. Without it there are no /v1/jobs and
 	// /v1/printers/{printer_id}/jobs routes, and no emergency stop.
 	Queue PrintQueue
+	// Bridge takes the connections of the bridges to users' printers. Without it
+	// there is no BridgePath.
+	Bridge Bridge
 	// PrinterID is the daemon's own printer, whose records Spools,
 	// JamFallback, Lifetime and Maintenance are.
 	PrinterID string
@@ -100,6 +103,9 @@ func Register(mux *http.ServeMux, cfg Config) {
 	}
 	if cfg.Queue != nil {
 		registerQueueRoutes(mux, cfg.Queue)
+	}
+	if cfg.Bridge != nil {
+		mux.HandleFunc("GET "+BridgePath, handleBridge(cfg.Bridge))
 	}
 	registerStatusRoutes(api, cfg.Feed, cfg.Status)
 	registerFileRoutes(api, cfg.Files)
