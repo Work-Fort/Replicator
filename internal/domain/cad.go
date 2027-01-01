@@ -396,6 +396,13 @@ func (d *CADDesign) Owner(c Caller) bool {
 	return c.Issuer != "" && c.Issuer == d.OwnerIssuer && c.Subject == d.OwnerSubject
 }
 
+// Unbound reports whether the design waits for its agent to bind it to the live design
+// that the agent itself starts in Chat, which is how one without a token does it. The
+// agent was told the preview's reference for that.
+func (d *CADDesign) Unbound() bool {
+	return d.Live && d.OwnerIssuer == MTLSIssuer && d.LiveDesignID == "" && d.Preview.Ref != ""
+}
+
 // CADCheckpoint is a design that a person saved.
 type CADCheckpoint struct {
 	ID       string
@@ -440,6 +447,10 @@ type LiveDesigns interface {
 	PublishStep(ctx context.Context, c Credential, d LiveDesign) error
 	// CheckMayWrite fails unless the caller may write in the design's channel now.
 	CheckMayWrite(ctx context.Context, c Credential, d LiveDesign) error
+	// CheckOwnerMayWrite fails unless the design is live in its channel, belongs to the
+	// agent that Chat knows by that auth ID, and that agent may write there now. It is
+	// Replicator's own question, for an agent that it has no token of.
+	CheckOwnerMayWrite(ctx context.Context, d LiveDesign, ownerAuthID string) error
 	EndLiveDesign(ctx context.Context, c Credential, d LiveDesign) error
 	// Stands reports whether the design is still live in its channel and its owner,
 	// whom Chat knows, may still read there. An error says nothing about it: it neither
@@ -531,12 +542,13 @@ var (
 	ErrCADTimeout     = &CADConflict{"step_timeout", "the editor did not finish the step in time, and the design is as it was before it"}
 	ErrCADNoEditor    = &CADConflict{"no_editor", "the page of the person who took over is not connected"}
 	ErrCADRefused     = &CADConflict{"step_refused", "the editor refused the step"}
+	ErrCADBound       = &CADConflict{"already_bound", "the design is bound to another live design already"}
 )
 
 // CADConflicts are all of them.
 var CADConflicts = []*CADConflict{
 	ErrCADEnded, ErrCADStaleWriter, ErrCADStaleStep, ErrCADHumanEdits, ErrCADNoViewer, ErrCADTimeout, ErrCADNoEditor,
-	ErrCADRefused,
+	ErrCADRefused, ErrCADBound,
 }
 
 // ErrCADPeer: Chat or Pylon cannot be reached, or refuses Replicator itself.

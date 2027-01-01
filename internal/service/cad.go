@@ -27,9 +27,12 @@ const (
 	// cadTakeoverGrace is how long a person who took over has to open the page
 	// before the agent may claim the design again.
 	cadTakeoverGrace = time.Minute
+	// cadBindWithin is how long an agent has to bind a design that it started.
+	cadBindWithin = 10 * time.Minute
 )
 
-// CADConfig is what a CADService works with. Logger and SweepEvery may be left out.
+// CADConfig is what a CADService works with. Logger, SweepEvery and BindWithin may be
+// left out.
 type CADConfig struct {
 	Store    domain.CADStore
 	Chat     domain.LiveDesigns
@@ -38,6 +41,8 @@ type CADConfig struct {
 	Logger   *slog.Logger
 	// SweepEvery is how often Run compares the designs with Chat. 0: every 5 s.
 	SweepEvery time.Duration
+	// BindWithin is how old a design gets that is not bound. 0: 10 minutes.
+	BindWithin time.Duration
 }
 
 // CADService runs the live CAD designs. An agent that started one models in it step
@@ -60,7 +65,7 @@ type CADService struct {
 type openCAD struct {
 	step   chan struct{} // holds a value during a step
 	cancel context.CancelFunc
-	// starting is set until Chat knows the design.
+	// starting is set until Chat knows the design, or its agent can bind it.
 	starting bool
 }
 
@@ -71,6 +76,9 @@ func NewCADService(cfg CADConfig) *CADService {
 	}
 	if cfg.SweepEvery <= 0 {
 		cfg.SweepEvery = cadSweepEvery
+	}
+	if cfg.BindWithin <= 0 {
+		cfg.BindWithin = cadBindWithin
 	}
 	return &CADService{cfg: cfg, open: map[string]*openCAD{}, opening: make(chan struct{}, 1)}
 }
@@ -91,7 +99,7 @@ func (s *CADService) Restore(ctx context.Context) error {
 		return err
 	}
 	for _, d := range designs {
-		if !d.Live || d.LiveDesignID == "" {
+		if !d.Live || d.LiveDesignID == "" && !d.Unbound() {
 			continue // Run cleans up
 		}
 		if err := s.listen(ctx, d, false); err != nil {
@@ -178,7 +186,9 @@ func liveDesign(d *domain.CADDesign) domain.LiveDesign {
 
 func newCADID(prefix string) string { return prefix + strings.ToLower(rand.Text()) }
 
-// Start starts an empty design in a channel, as the calling agent's own.
+// Start starts an empty design in a channel, as the calling agent's own. An agent that is
+// known by its certificate names no channel: it starts the live design in Chat itself,
+// with the preview's reference, and then calls Bind.
 func (s *CADService) Start(ctx context.Context, c domain.Credential, channel, title string) (*CADView, error) {
 	if c.Caller.Type != domain.ActorAgent || c.Caller.Issuer == "" || c.Caller.Subject == "" {
 		return nil, domain.ErrAccessDenied
@@ -188,8 +198,11 @@ func (s *CADService) Start(ctx context.Context, c domain.Credential, channel, ti
 	if err := document.Check(); err != nil {
 		return nil, domain.Invalidf("the title must be 1 to 128 bytes")
 	}
-	if channel == "" {
+	switch binds := c.Caller.MTLS(); {
+	case !binds && channel == "":
 		return nil, domain.Invalidf("the channel is missing")
+	case binds && channel != "":
+		return nil, domain.Invalidf("an agent with a client certificate starts the live design in Chat itself: leave out the channel, and bind the design to that one")
 	}
 	d := &domain.CADDesign{
 		ID: newCADID("cad_"), Title: title, OwnerIssuer: c.Caller.Issuer, OwnerSubject: c.Caller.Subject, Live: true,
@@ -207,8 +220,14 @@ func (s *CADService) Start(ctx context.Context, c domain.Credential, channel, ti
 	if err != nil {
 		return fail(err)
 	}
-	if _, err := s.change(ctx, d.ID, func(d *domain.CADDesign) error { d.Preview = preview; return nil }); err != nil {
-		return fail(err)
+	id := d.ID
+	if d, err = s.change(ctx, id, func(d *domain.CADDesign) error { d.Preview = preview; return nil }); err != nil {
+		s.end(ctx, id)
+		return nil, err
+	}
+	if c.Caller.MTLS() {
+		s.started(id)
+		return s.view(d), nil
 	}
 	live, err := s.cfg.Chat.StartLiveDesign(ctx, c, channel, title, preview.Ref)
 	if err != nil {
@@ -217,7 +236,7 @@ func (s *CADService) Start(ctx context.Context, c domain.Credential, channel, ti
 	// Chat shows it now, so it is stored even if the caller has gone.
 	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), cadCleanTimeout)
 	defer cancel()
-	d, err = s.change(keep, d.ID, func(d *domain.CADDesign) error {
+	d, err = s.change(keep, id, func(d *domain.CADDesign) error {
 		if !d.Live {
 			return domain.ErrCADEnded
 		}
@@ -228,14 +247,80 @@ func (s *CADService) Start(ctx context.Context, c domain.Credential, channel, ti
 		if endErr := s.cfg.Chat.EndLiveDesign(keep, c, live); endErr != nil {
 			s.cfg.Logger.Warn("a live design that failed to start is still shown in the channel", "error", endErr)
 		}
-		return fail(err)
+		s.end(ctx, id)
+		return nil, err
 	}
+	s.started(id)
+	return s.view(d), nil
+}
+
+// started has Run look after the design from now on.
+func (s *CADService) started(id string) {
 	s.mu.Lock()
-	if o := s.open[d.ID]; o != nil {
+	defer s.mu.Unlock()
+	if o := s.open[id]; o != nil {
 		o.starting = false
 	}
-	s.mu.Unlock()
+}
+
+// Bind connects a design to the live design that its agent started in Chat. Nothing that
+// the agent says of that one is believed: Chat has to say that it is live in that channel,
+// shows this design's preview and belongs to the agent, who may write there. The same bind
+// can be sent again.
+func (s *CADService) Bind(ctx context.Context, c domain.Credential, id, liveDesignID, channelID string) (*CADView, error) {
+	d, err := s.owned(ctx, c.Caller, id)
+	if err != nil {
+		return nil, err
+	}
+	if liveDesignID == "" || channelID == "" {
+		return nil, domain.Invalidf("live_design_id or channel_id is missing")
+	}
+	// bound reports whether there is nothing left to do.
+	bound := func(d *domain.CADDesign) (bool, error) {
+		switch {
+		case !d.Live:
+			return false, domain.ErrCADEnded
+		case d.LiveDesignID == liveDesignID && d.ChannelID == channelID:
+			return true, nil
+		case d.LiveDesignID != "" || !d.Unbound():
+			return false, domain.ErrCADBound
+		}
+		return false, nil
+	}
+	if done, err := bound(d); done || err != nil {
+		return s.viewOr(d, err)
+	}
+	live := domain.LiveDesign{ID: liveDesignID, ChannelID: channelID, PreviewRef: d.Preview.Ref}
+	if err := s.cfg.Chat.CheckOwnerMayWrite(ctx, live, c.Caller.Subject); err != nil {
+		return nil, err
+	}
+	d, err = s.change(ctx, id, func(d *domain.CADDesign) error {
+		if done, err := bound(d); done || err != nil {
+			return err
+		}
+		d.ChannelID, d.LiveDesignID = channelID, liveDesignID
+		return nil
+	})
+	return s.viewOr(d, err)
+}
+
+func (s *CADService) viewOr(d *domain.CADDesign, err error) (*CADView, error) {
+	if err != nil {
+		return nil, err
+	}
 	return s.view(d), nil
+}
+
+// ownerMayWrite fails unless the calling agent, whose design it is, may write in the
+// design's channel now.
+func (s *CADService) ownerMayWrite(ctx context.Context, c domain.Credential, d *domain.CADDesign) error {
+	if d.Unbound() {
+		return domain.Invalidf("the design is not bound yet: start a live design in Chat with its preview_ref, and bind it")
+	}
+	if c.Caller.MTLS() {
+		return s.cfg.Chat.CheckOwnerMayWrite(ctx, liveDesign(d), c.Caller.Subject)
+	}
+	return s.cfg.Chat.CheckMayWrite(ctx, c, liveDesign(d))
 }
 
 func (s *CADService) view(d *domain.CADDesign) *CADView {
@@ -252,8 +337,8 @@ func (s *CADService) Get(ctx context.Context, c domain.Caller, id string) (*CADV
 	if d.Owner(c) {
 		return s.view(d), nil
 	}
-	if c.Issuer == "" || c.Subject == "" || !d.Live || d.LiveDesignID == "" {
-		return nil, domain.ErrCADNotFound
+	if c.Issuer == "" || c.Subject == "" || c.MTLS() || !d.Live || d.LiveDesignID == "" {
+		return nil, domain.ErrCADNotFound // an agent with a certificate is no viewer
 	}
 	sees, err := s.cfg.Chat.MaySee(ctx, d.Preview.Ref, c.Issuer, c.Subject)
 	if err != nil {
@@ -287,7 +372,7 @@ func (s *CADService) Claim(ctx context.Context, c domain.Credential, id string) 
 	if !d.Live {
 		return nil, domain.ErrCADEnded
 	}
-	if err := s.cfg.Chat.CheckMayWrite(ctx, c, liveDesign(d)); err != nil {
+	if err := s.ownerMayWrite(ctx, c, d); err != nil {
 		return nil, err
 	}
 	d, err = s.change(ctx, id, func(d *domain.CADDesign) error {
@@ -403,8 +488,14 @@ func (s *CADService) Step(ctx context.Context, c domain.Credential, id string, s
 	if err := st.fence(d, c.Caller); err != nil {
 		return nil, err
 	}
-	// Chat refuses this to an agent that may no longer write in the channel.
-	if err := s.cfg.Chat.PublishStep(run, c, liveDesign(d)); err != nil {
+	// Chat refuses this to an agent that may no longer write in the channel. One with a
+	// certificate tells the channel of a revision itself, if it wants to.
+	if c.Caller.MTLS() {
+		err = s.ownerMayWrite(run, c, d)
+	} else {
+		err = s.cfg.Chat.PublishStep(run, c, liveDesign(d))
+	}
+	if err != nil {
 		return nil, s.why(ctx, id, c.Caller, st, err)
 	}
 	after, raw, err := s.cfg.Pages.Run(run, id, st.Command, func(doc domain.CADDocument) error {
@@ -595,8 +686,8 @@ func (s *CADService) End(ctx context.Context, c domain.Credential, id string) er
 		}
 	}
 	s.end(ctx, id)
-	if c.Caller.Operator || d.LiveDesignID == "" {
-		return nil // Chat finds that the preview is gone.
+	if c.Caller.Operator || c.Caller.MTLS() || d.LiveDesignID == "" {
+		return nil // Chat finds that the preview is gone, or the agent ends it there itself.
 	}
 	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), cadCleanTimeout)
 	defer cancel()
@@ -625,6 +716,25 @@ func (s *CADService) end(ctx context.Context, id string) {
 	// Run may have opened it again before it was stored that it ended.
 	s.close(id)
 	s.clean(ctx, d)
+}
+
+// abandon ends a design that was not bound in time, unless it is bound by now.
+func (s *CADService) abandon(ctx context.Context, id string) {
+	_, err := s.change(ctx, id, func(d *domain.CADDesign) error {
+		if !d.Unbound() {
+			return domain.ErrCADBound
+		}
+		d.Live = false
+		setCADWriter(d, "", domain.Caller{})
+		return nil
+	})
+	switch {
+	case err == nil:
+		s.cfg.Logger.Info("a live design is ended: its agent did not bind it in time", "design", id)
+		s.end(ctx, id)
+	case !errors.Is(err, domain.ErrCADBound):
+		s.cfg.Logger.Error("the end of a live design could not be stored", "design", id, "error", err)
+	}
 }
 
 // clean has Pylon forget a design that ended.
@@ -678,6 +788,19 @@ func (s *CADService) sweep(ctx context.Context) {
 			if starting {
 				return
 			}
+			show := func() {
+				if err := s.listen(ctx, d, false); err != nil && !errors.Is(err, domain.ErrCADEnded) {
+					s.cfg.Logger.Warn("a live design cannot be shown again", "design", d.ID, "error", err)
+				}
+			}
+			if d.Unbound() {
+				if time.Since(d.CreatedAt) > s.cfg.BindWithin {
+					s.abandon(ctx, d.ID)
+				} else if o == nil {
+					show()
+				}
+				return
+			}
 			if d.LiveDesignID == "" {
 				// The process that started it ended before Chat knew of it.
 				if o == nil {
@@ -694,9 +817,7 @@ func (s *CADService) sweep(ctx context.Context) {
 				s.cfg.Logger.Info("a live design is ended: Chat ended it, or its owner may no longer read the channel", "design", d.ID)
 				s.end(ctx, d.ID)
 			} else if o == nil {
-				if err := s.listen(ctx, d, false); err != nil && !errors.Is(err, domain.ErrCADEnded) {
-					s.cfg.Logger.Warn("a live design cannot be shown again", "design", d.ID, "error", err)
-				}
+				show()
 			}
 		})
 	}

@@ -161,3 +161,57 @@ func TestLiveDesigns(t *testing.T) {
 		t.Errorf("MaySee without the capability = %t, %v; want an error, which is no answer", ok, err)
 	}
 }
+
+// TestLiveDesignOwnerMayWrite: only a complete yes of Chat about this design, this owner
+// and writing is one, and it is asked where Replicator's certificate is taken.
+func TestLiveDesignOwnerMayWrite(t *testing.T) {
+	var answer, body string
+	status, asked := http.StatusOK, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		asked, body = asked+1, string(b)
+		if r.Method != http.MethodPost || r.URL.Path != "/mtls/api/v1/live-designs/owner-check" || r.Header.Get("X-Client") != "service" || r.Header.Get("Authorization") != "" {
+			t.Errorf("%s %s with %q, %q", r.Method, r.URL.Path, r.Header.Get("X-Client"), r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer server.Close()
+	l := NewLiveDesigns(LiveDesignConfig{
+		URL: server.URL, ServiceURL: server.URL + "/mtls/", Service: &http.Client{Transport: marked{"service"}}, Delegated: &http.Client{Transport: marked{"delegated"}},
+	})
+	d := domain.LiveDesign{ID: "ld_1", ChannelID: "ch", PreviewRef: "pvref_1"}
+	for _, c := range []struct {
+		status int
+		answer string
+		want   error
+	}{
+		{200, `{"outcome":"live","status":"live","session_id":"ld_1","can_write":true}`, nil},
+		{200, `{"outcome":"live","status":"live","session_id":"ld_1"}`, domain.ErrAccessDenied}, // also an older server
+		{200, `{"outcome":"live","status":"live","session_id":"ld_2","can_write":true}`, domain.ErrCADPeer},
+		{200, `{"outcome":"live","status":"ended","session_id":"ld_1","can_write":true}`, domain.ErrCADPeer},
+		{200, `{"outcome":"inactive","can_write":true}`, domain.ErrAccessDenied},
+		{200, `{"outcome":"indeterminate","can_write":true}`, domain.ErrCADPeer},
+		{200, `{"can_write":true}`, domain.ErrCADPeer},
+		{403, `{"outcome":"live","status":"live","session_id":"ld_1","can_write":true}`, domain.ErrCADPeer},
+		{503, ``, domain.ErrCADPeer},
+	} {
+		status, answer = c.status, c.answer
+		if err := l.CheckOwnerMayWrite(t.Context(), d, "mtls:modeler"); !errors.Is(err, c.want) {
+			t.Errorf("HTTP %d %s: %v, want %v", c.status, c.answer, err, c.want)
+		}
+	}
+	if want := `{"session_id":"ld_1","channel_id":"ch","preview_ref":"pvref_1","expected_owner_auth_id":"mtls:modeler"}`; body != want {
+		t.Errorf("owner check: %s, want %s", body, want)
+	}
+	// What is left out is not compared, so it is never asked without.
+	asked = 0
+	for _, d := range []domain.LiveDesign{{ChannelID: "ch", PreviewRef: "p"}, {ID: "ld_1", PreviewRef: "p"}, {ID: "ld_1", ChannelID: "ch"}} {
+		if err := l.CheckOwnerMayWrite(t.Context(), d, "mtls:modeler"); !errors.Is(err, domain.ErrAccessDenied) {
+			t.Errorf("%+v: %v", d, err)
+		}
+	}
+	if err := l.CheckOwnerMayWrite(t.Context(), d, ""); !errors.Is(err, domain.ErrAccessDenied) || asked != 0 {
+		t.Errorf("without an owner: %v, asked %d times", err, asked)
+	}
+}

@@ -4,20 +4,18 @@ package daemon
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Replicator/internal/config"
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/infra/cadpage"
+	"github.com/Work-Fort/Replicator/internal/infra/httpapi"
+	"github.com/Work-Fort/Replicator/internal/infra/mtls"
 	"github.com/Work-Fort/Replicator/internal/infra/pylon"
 	"github.com/Work-Fort/Replicator/internal/infra/sharkfin"
 	"github.com/Work-Fort/Replicator/internal/service"
@@ -38,7 +36,7 @@ type liveCAD struct {
 }
 
 // openCAD opens the live designs, and goes on with those of an earlier run.
-func openCAD(ctx context.Context, cfg config.CADSettings, editorDir string, sweep time.Duration, store domain.CADStore, log *slog.Logger) (*liveCAD, error) {
+func openCAD(ctx context.Context, cfg config.CADSettings, editorDir string, sweep, bindWithin time.Duration, store domain.CADStore, log *slog.Logger) (*liveCAD, error) {
 	own, err := cadHTTPClient(cfg, true)
 	if err != nil {
 		return nil, err
@@ -66,8 +64,8 @@ func openCAD(ctx context.Context, cfg config.CADSettings, editorDir string, swee
 		Editor: editor, Bind: cfg.PreviewBind, Host: cfg.PreviewHost, FirstPort: cfg.FirstPort, LastPort: cfg.LastPort, Logger: log,
 	})
 	out := &liveCAD{pages: pages, editor: editor, service: service.NewCADService(service.CADConfig{
-		Store: store, Pages: pages, Logger: log, SweepEvery: sweep,
-		Chat:     sharkfin.NewLiveDesigns(sharkfin.LiveDesignConfig{URL: cfg.SharkfinURL, Service: own, Delegated: delegated}),
+		Store: store, Pages: pages, Logger: log, SweepEvery: sweep, BindWithin: bindWithin,
+		Chat:     sharkfin.NewLiveDesigns(sharkfin.LiveDesignConfig{URL: cfg.SharkfinURL, ServiceURL: cfg.SharkfinMTLSURL, Service: own, Delegated: delegated}),
 		Previews: pylon.New(pylon.Config{URL: cfg.PylonURL, Source: cfg.PylonSource, ProjectID: cfg.PylonProject, HTTP: own}),
 	})}
 	if err := out.service.Restore(ctx); err != nil {
@@ -77,34 +75,47 @@ func openCAD(ctx context.Context, cfg config.CADSettings, editorDir string, swee
 	return out, nil
 }
 
+// cadAgents is the listener for the agents that are known by a client certificate. It is
+// apart from the daemon's own, where such a certificate says nothing.
+type cadAgents struct {
+	ln  net.Listener
+	srv *http.Server
+}
+
+// listenCADAgents listens, and serves nothing before serve. ln, if it is not nil, is
+// used instead of cfg.Bind.
+func listenCADAgents(ctx context.Context, cfg config.CADAgentListener, ln net.Listener, log *slog.Logger) (*cadAgents, error) {
+	t, err := mtls.Server(cfg.CACert, cfg.Cert, cfg.Key, log)
+	if err != nil {
+		return nil, fmt.Errorf("the listener for agents (cad.mtls.*): %w", err)
+	}
+	if cfg.AgentSuffix == "" {
+		log.Warn("cad.mtls.agent_suffix is not set: every client certificate of the authority is an agent, by its common name")
+	}
+	if ln == nil {
+		if ln, err = (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Bind); err != nil {
+			return nil, fmt.Errorf("listen on %s (cad.mtls.bind): %w", cfg.Bind, err)
+		}
+	}
+	return &cadAgents{ln: ln, srv: &http.Server{TLSConfig: t, IdleTimeout: 60 * time.Second, ReadHeaderTimeout: 5 * time.Second}}, nil
+}
+
+// serve serves h until the listener is closed or srv shut down.
+func (a *cadAgents) serve(h http.Handler, readTimeout, writeTimeout time.Duration) error {
+	a.srv.Handler, a.srv.ReadTimeout, a.srv.WriteTimeout = httpapi.WithMiddleware(h), readTimeout, writeTimeout
+	return a.srv.ServeTLS(a.ln, "", "")
+}
+
 // cadHTTPClient returns a client for Pylon and Sharkfin, with the client certificate
 // or without one. It follows no redirect: what it sends is for the configured servers.
 func cadHTTPClient(cfg config.CADSettings, withCert bool) (*http.Client, error) {
-	t := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CACert != "" {
-		pem, err := os.ReadFile(cfg.CACert)
-		if err != nil {
-			return nil, fmt.Errorf("the CA certificate: %w", err)
-		}
-		pool, err := x509.SystemCertPool()
-		if err != nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("the CA certificate: there is none in the file")
-		}
-		t.RootCAs = pool
+	cert, key := "", ""
+	if withCert {
+		cert, key = cfg.ClientCert, cfg.ClientKey
 	}
-	if withCert && cfg.ClientCert != "" {
-		// It is read again for each connection, so a renewed one is picked up.
-		load := func() (*tls.Certificate, error) {
-			c, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
-			return &c, err
-		}
-		if _, err := load(); err != nil {
-			return nil, fmt.Errorf("the client certificate: %w", err)
-		}
-		t.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return load() }
+	t, err := mtls.Client(cfg.CACert, cert, key)
+	if err != nil {
+		return nil, err
 	}
 	return &http.Client{
 		Timeout: cadPeerTimeout,

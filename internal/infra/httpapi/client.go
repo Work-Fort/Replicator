@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,25 +44,41 @@ func NewClient(base string) *Client {
 	return &Client{base: base, http: &http.Client{}}
 }
 
+// WithTLS has the client use t for the connections to an https daemon, and returns it. It
+// comes before WithToken.
+func (c *Client) WithTLS(t *tls.Config) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = t
+	c.http.Transport = transport
+	return c
+}
+
 // WithToken makes the client send token with every request to the daemon,
 // and returns it. "" sends none.
 func (c *Client) WithToken(token string) *Client {
 	if base, err := url.Parse(c.base); err == nil && token != "" {
-		c.http.Transport = bearer{token: token, scheme: base.Scheme, host: base.Host}
+		next := c.http.Transport
+		if next == nil {
+			next = http.DefaultTransport
+		}
+		c.http.Transport = bearer{token: token, scheme: base.Scheme, host: base.Host, next: next}
 	}
 	return c
 }
 
 // bearer adds the token to the requests to the daemon, and not to those a
 // redirect sends elsewhere.
-type bearer struct{ token, scheme, host string }
+type bearer struct {
+	token, scheme, host string
+	next                http.RoundTripper
+}
 
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme == b.scheme && r.URL.Host == b.host {
 		r = r.Clone(r.Context())
 		r.Header.Set("Authorization", "Bearer "+b.token)
 	}
-	return http.DefaultTransport.RoundTrip(r)
+	return b.next.RoundTrip(r)
 }
 
 // BaseURL is the daemon's address.

@@ -28,18 +28,24 @@ import (
 type fakeCAD struct {
 	credential domain.Credential
 	step       service.CADStep
+	started    string
+	bound      [3]string
 	result     json.RawMessage
 	err        error
 }
 
 var cadTestView = &service.CADView{Viewers: 2, Design: &domain.CADDesign{
 	ID: "cad_1", Title: "Part", ChannelID: "ch", LiveDesignID: "ld_1", Live: true, Step: 3, OwnerSubject: "owner-subject",
-	Preview: domain.CADPreview{EndpointID: "ep_secret", Ref: "pvref_secret"}, Address: domain.CADAddress{Host: "10.9.8.7", Port: 4000},
+	Preview: domain.CADPreview{EndpointID: "ep_secret", Ref: "pvref_1"}, Address: domain.CADAddress{Host: "10.9.8.7", Port: 4000},
 	Writer: domain.CADWriter{Generation: 2, Type: domain.ActorAgent}, State: domain.CADState{Document: domain.EmptyCADDocument("Part")},
 }}
 
-func (f *fakeCAD) Start(_ context.Context, c domain.Credential, _, _ string) (*service.CADView, error) {
-	f.credential = c
+func (f *fakeCAD) Start(_ context.Context, c domain.Credential, channel, title string) (*service.CADView, error) {
+	f.credential, f.started = c, channel+"/"+title
+	return cadTestView, f.err
+}
+func (f *fakeCAD) Bind(_ context.Context, c domain.Credential, id, live, channel string) (*service.CADView, error) {
+	f.credential, f.bound = c, [3]string{id, live, channel}
 	return cadTestView, f.err
 }
 func (f *fakeCAD) Get(context.Context, domain.Caller, string) (*service.CADView, error) {
@@ -117,6 +123,9 @@ func TestCADRoutes(t *testing.T) {
 		{"POST", CADPath, `{"channel":"c","title":"t"}`, 201, `"live":true,"writer":"agent","generation":"2"`},
 		{"GET", CADPath + "/cad_1", ``, 200, `"viewers":2`},
 		{"GET", CADPath + "/cad_1/document", ``, 200, `solidcraft/`},
+		{"POST", CADPath, `{"title":"t"}`, 201, `"preview_ref":"pvref_1"`},
+		{"POST", CADPath + "/cad_1/bind", `{"live_design_id":"ld_1","channel_id":"ch"}`, 200, `"live_design_id":"ld_1"`},
+		{"POST", CADPath + "/cad_1/bind", `{"live_design_id":"ld_1","channel_id":"ch","preview_ref":"x"}`, 400, `bad_request`},
 		{"POST", CADPath + "/cad_1/claim", `{}`, 200, `"step":"3"`},
 		{"POST", CADPath + "/cad_1/steps", `{"generation":2,"step":4,"op":"view","args":{"view":"top"}}`, 200, `{"step":"4","result":{"count":1}}`},
 		{"POST", CADPath + "/cad_1/takeover", `{}`, 200, `{"generation":"3","page_token":"page"}`},
@@ -226,6 +235,20 @@ func TestCADMCP(t *testing.T) {
 	}
 	if f.step != (service.CADStep{Generation: 2, Number: 5, Command: domain.CADView{View: "top"}}) {
 		t.Errorf("the service was given %+v", f.step)
+	}
+	for tool, want := range map[string]string{
+		`{"name":"cad_start","arguments":{"title":"t"}}`:                                                            `\"preview_ref\":\"pvref_1\"`,
+		`{"name":"cad_bind","arguments":{"design_id":"cad_1","live_design_id":"ld_9","channel_id":"ch_9"}}`:         `"isError":false`,
+		`{"name":"cad_bind","arguments":{"design_id":"cad_1","live_design_id":"ld_9"}}`:                             `channel_id is missing`,
+		`{"name":"cad_bind","arguments":{"design_id":"cad_1","live_design_id":"ld_9","channel_id":"ch_9","x":"y"}}`: `"isError":true`,
+		`{"name":"cad_start","arguments":{"title":"t","channel":1}}`:                                                `channel is missing or has the wrong type`,
+	} {
+		if _, body := call(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":` + tool + `}`); !strings.Contains(body, want) {
+			t.Errorf("%s: %s, want %s", tool, body, want)
+		}
+	}
+	if f.started != "/t" || f.bound != [3]string{"cad_1", "ld_9", "ch_9"} {
+		t.Errorf("the service was given %q, %q", f.started, f.bound)
 	}
 	if status, _ := cadCall(t, http.MethodGet, url+CADMCPPath, ""); status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
 		t.Errorf("a stream: %d", status)

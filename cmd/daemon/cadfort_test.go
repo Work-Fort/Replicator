@@ -16,6 +16,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -65,7 +66,24 @@ type cadFort struct {
 	// noAnswer, if it is set, answers that in Sharkfin's place.
 	noAnswer func(w http.ResponseWriter)
 	start    func() *testDaemon
+
+	ca *testCA
+	// agents is the daemon's listener for agents with a certificate, and chat Sharkfin's.
+	agents, chat string
+	// requests are those that Sharkfin's listeners got, by the listener.
+	requests map[string][]chatRequest
 }
+
+// chatRequest is a request to Sharkfin: its path, whether it had a token, and the common
+// name of its client certificate.
+type chatRequest struct {
+	path  string
+	token bool
+	cert  string
+}
+
+// cadSuffix is what follows the name of an agent in its certificate.
+const cadSuffix = "agents.example"
 
 const cadSource, cadProject = "replicator", "prj_cad"
 
@@ -73,10 +91,17 @@ const cadSource, cadProject = "replicator", "prj_cad"
 // Embedded one has them on loopback without it.
 func newCADFort(t *testing.T, connected bool, mod func(*ServerConfig)) *cadFort {
 	t.Helper()
+	return newCADFortWith(t, connected, false, mod)
+}
+
+// newCADFortWith is newCADFort. With split, Sharkfin takes the certificate of Replicator
+// only on a listener of its own.
+func newCADFortWith(t *testing.T, connected, split bool, mod func(*ServerConfig)) *cadFort {
+	t.Helper()
 	f := &cadFort{
 		t: t, iss: oidctest.New(t), endpoints: map[string]*pylonv1.EndpointEntry{}, targets: map[string]string{},
 		sessions: map[string]*sharkfinv1.LiveDesignSession{}, readers: map[string]map[string]bool{}, writers: map[string]map[string]bool{},
-		mayWrite: map[string]int{},
+		mayWrite: map[string]int{}, requests: map[string][]chatRequest{}, ca: newTestCA(t),
 	}
 	cad := config.CADSettings{PylonSource: cadSource, PylonProject: cadProject, PreviewBind: "127.0.0.1"}
 	serve := func(h http.Handler) string {
@@ -84,23 +109,25 @@ func newCADFort(t *testing.T, connected bool, mod func(*ServerConfig)) *cadFort 
 		t.Cleanup(server.Close)
 		return server.URL
 	}
-	if connected {
-		ca := newTestCA(t)
-		cad.CACert, cad.ClientCert, cad.ClientKey = ca.file, "", ""
-		cad.ClientCert, cad.ClientKey = ca.issue("replicator")
-		serve = func(h http.Handler) string {
-			cert, key := ca.issue("127.0.0.1")
-			pair, err := tls.LoadX509KeyPair(cert, key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			server := httptest.NewUnstartedServer(h)
-			server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: ca.pool}
-			server.StartTLS()
-			t.Cleanup(server.Close)
-			return server.URL
+	cert, key := f.ca.issue("127.0.0.1")
+	serveTLS := func(h http.Handler, clients tls.ClientAuthType) string {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			t.Fatal(err)
 		}
+		server := httptest.NewUnstartedServer(h)
+		server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}, ClientAuth: clients, ClientCAs: f.ca.pool}
+		server.Config.ErrorLog = log.New(io.Discard, "", 0)
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		return server.URL
 	}
+	if connected {
+		cad.CACert = f.ca.file
+		cad.ClientCert, cad.ClientKey = f.ca.issue("replicator")
+		serve = func(h http.Handler) string { return serveTLS(h, tls.VerifyClientCertIfGiven) }
+	}
+	cad.MTLS = config.CADAgentListener{Bind: "127.0.0.1:1", CACert: f.ca.file, Cert: cert, Key: key, AgentSuffix: cadSuffix}
 	// service reports whether a request is Replicator's own.
 	service := func(r *http.Request) bool {
 		if r.Header.Get("Authorization") != "" {
@@ -111,10 +138,19 @@ func newCADFort(t *testing.T, connected bool, mod func(*ServerConfig)) *cadFort 
 		}
 		return r.TLS == nil || len(r.TLS.PeerCertificates) != 0 && r.TLS.PeerCertificates[0].Subject.CommonName == "replicator"
 	}
-	cad.PylonURL, cad.SharkfinURL = serve(f.pylon(service)), serve(f.sharkfin(service))
+	cad.PylonURL, cad.SharkfinURL = serve(f.pylon(service)), serve(f.sharkfin("url", service))
+	f.chat = serveTLS(f.sharkfin("mtls_url", service), tls.RequireAndVerifyClientCert)
+	if split {
+		cad.SharkfinMTLSURL = f.chat
+	}
 	f.start = func() *testDaemon {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.agents = "https://" + ln.Addr().String()
 		return startDaemon(t, func(cfg *ServerConfig) {
-			cfg.CAD, cfg.CADSweep = cad, 50*time.Millisecond
+			cfg.CAD, cfg.CADSweep, cfg.CADAgents = cad, 50*time.Millisecond, ln
 			cfg.OIDC = config.OIDCSettings{Issuer: f.iss.URL}
 			if mod != nil {
 				mod(cfg)
@@ -247,7 +283,22 @@ func (f *cadFort) address(session string) (string, bool) {
 	return net.JoinHostPort(e.GetAddress().GetHost(), strconv.Itoa(int(e.GetAddress().GetPort()))), true
 }
 
-func (f *cadFort) sharkfin(service func(*http.Request) bool) http.Handler {
+// certAgent is the auth ID of the agent whose certificate a request has, "" for none.
+func certAgent(r *http.Request) string {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return ""
+	}
+	for _, name := range r.TLS.PeerCertificates[0].DNSNames {
+		if label, ok := strings.CutSuffix(name, "."+cadSuffix); ok {
+			return "mtls:" + label
+		}
+	}
+	return ""
+}
+
+// sharkfin is one of Sharkfin's listeners. They differ only in name, and in the TLS that
+// is before them.
+func (f *cadFort) sharkfin(listener string, service func(*http.Request) bool) http.Handler {
 	mux := http.NewServeMux()
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, subject string)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +308,14 @@ func (f *cadFort) sharkfin(service func(*http.Request) bool) http.Handler {
 			if parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "."); len(parts) == 3 {
 				b, _ := base64.RawURLEncoding.DecodeString(parts[1])
 				_ = json.Unmarshal(b, &claims)
+			}
+			seen := chatRequest{path: r.Method + " " + r.URL.Path, token: claims.Sub != ""}
+			if r.TLS != nil && len(r.TLS.PeerCertificates) != 0 {
+				seen.cert = r.TLS.PeerCertificates[0].Subject.CommonName
+			}
+			f.requests[listener] = append(f.requests[listener], seen)
+			if claims.Sub == "" {
+				claims.Sub = certAgent(r)
 			}
 			if service(r) == (claims.Sub != "") {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -337,8 +396,10 @@ func (f *cadFort) sharkfin(service func(*http.Request) bool) http.Handler {
 		}
 		out := &sharkfinv1.CheckLiveDesignOwnerSessionResponse{Outcome: "inactive"}
 		s := f.sessions[in.GetSessionId()]
-		if s.GetStatus() == "live" && s.GetChannelId() == in.GetChannelId() && s.GetPreviewRef() == in.GetPreviewRef() && f.readers[s.GetChannelId()][s.GetOwnerIdentityId()] {
+		if s.GetStatus() == "live" && s.GetChannelId() == in.GetChannelId() && s.GetPreviewRef() == in.GetPreviewRef() && f.readers[s.GetChannelId()][s.GetOwnerIdentityId()] &&
+			(in.GetExpectedOwnerAuthId() == "" || in.GetExpectedOwnerAuthId() == s.GetOwnerIdentityId()) {
 			out.Outcome, out.Status, out.SessionId = "live", "live", s.GetId()
+			out.CanWrite = f.writers[s.GetChannelId()][s.GetOwnerIdentityId()]
 		}
 		writeWire(f.t, w, http.StatusOK, out)
 	})
@@ -364,25 +425,35 @@ func (f *cadFort) sharkfin(service func(*http.Request) bool) http.Handler {
 
 // agent and person are callers of the daemon.
 func (f *cadFort) agent(subject string) *cadCaller {
-	return &cadCaller{f, f.iss.Sign("ed", oidctest.Claims{"sub": subject, "type": "agent"})}
+	return &cadCaller{f: f, token: f.iss.Sign("ed", oidctest.Claims{"sub": subject, "type": "agent"})}
 }
 
 func (f *cadFort) person(subject string) *cadCaller {
-	return &cadCaller{f, f.iss.Sign("ed", oidctest.Claims{"sub": subject, "type": "user"})}
+	return &cadCaller{f: f, token: f.iss.Sign("ed", oidctest.Claims{"sub": subject, "type": "user"})}
 }
 
 type cadCaller struct {
 	f     *cadFort
 	token string
+	// client, if it is not nil, calls the daemon's listener for agents.
+	client *http.Client
 }
 
 // do sends a request to the daemon and returns the status, and the code of a problem.
 func (c *cadCaller) do(method, path string, in, out any) (int, string) {
 	c.f.t.Helper()
+	if c.client != nil {
+		return sendCADBy(c.f.t, c.client, method, c.f.agents+path, "", in, out)
+	}
 	return sendCAD(c.f.t, method, c.f.daemon.url+path, c.token, in, out)
 }
 
 func sendCAD(t *testing.T, method, url, token string, in, out any) (int, string) {
+	t.Helper()
+	return sendCADBy(t, http.DefaultClient, method, url, token, in, out)
+}
+
+func sendCADBy(t *testing.T, client *http.Client, method, url, token string, in, out any) (int, string) {
 	t.Helper()
 	encode := json.Marshal
 	if m, ok := in.(proto.Message); ok {
@@ -398,9 +469,11 @@ func sendCAD(t *testing.T, method, url, token string, in, out any) (int, string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" || client == http.DefaultClient {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,8 +650,8 @@ func writePEM(t *testing.T, file, kind string, der []byte) {
 	}
 }
 
-// issue returns the files of a certificate for name and its key.
-func (ca *testCA) issue(name string) (certFile, keyFile string) {
+// issue returns the files of a certificate for name, with those DNS names, and its key.
+func (ca *testCA) issue(name string, dns ...string) (certFile, keyFile string) {
 	ca.t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -586,7 +659,7 @@ func (ca *testCA) issue(name string) (certFile, keyFile string) {
 	}
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: dns,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, cert, ca.cert, key.Public(), ca.key)
 	if err != nil {

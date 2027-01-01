@@ -23,7 +23,8 @@ import (
 )
 
 // The live CAD designs: how agents and people change them. Every request needs the
-// caller's own signed token, which Sharkfin decides by. What the viewers' browsers
+// caller's own signed token, which Sharkfin decides by, or comes from an agent with a
+// client certificate on a listener of its own (agentcert.go). What the viewers' browsers
 // load is elsewhere (package cadpage), on listeners that have none of this.
 //
 // The bodies are those of workfort/replicator/v1/cad.proto.
@@ -44,6 +45,7 @@ const (
 // CAD runs the live designs. It decides who may do what.
 type CAD interface {
 	Start(ctx context.Context, c domain.Credential, channel, title string) (*service.CADView, error)
+	Bind(ctx context.Context, c domain.Credential, id, liveDesignID, channelID string) (*service.CADView, error)
 	Get(ctx context.Context, c domain.Caller, id string) (*service.CADView, error)
 	Claim(ctx context.Context, c domain.Credential, id string) (*service.CADView, error)
 	Step(ctx context.Context, c domain.Credential, id string, st service.CADStep) (*service.CADStepResult, error)
@@ -59,7 +61,7 @@ func cadDesign(v *service.CADView) *replicatorv1.CADDesign {
 		Id: d.ID, Title: d.Title, ChannelId: d.ChannelID, LiveDesignId: d.LiveDesignID, Live: d.Live,
 		// "agent", "human" after a takeover, or "" for nobody.
 		Writer: string(d.Writer.Type), Generation: d.Writer.Generation, Step: d.Step,
-		Viewers: int32(min(v.Viewers, math.MaxInt32)), Editing: v.Editing,
+		Viewers: int32(min(v.Viewers, math.MaxInt32)), Editing: v.Editing, PreviewRef: d.Preview.Ref,
 	}
 }
 
@@ -132,6 +134,14 @@ func registerCADRoutes(mux *http.ServeMux, cad CAD, version string) {
 			writeProto(w, http.StatusOK, &replicatorv1.CADDocument{Name: doc.Name, Text: doc.Text})
 		}
 		return err
+	})
+	handle("POST "+CADPath+"/{id}/bind", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
+		in := &replicatorv1.BindCADDesignRequest{}
+		if err := readCAD(w, r, in); err != nil {
+			return err
+		}
+		v, err := cad.Bind(r.Context(), c, id, in.GetLiveDesignId(), in.GetChannelId())
+		return design(w, http.StatusOK, v, err)
 	})
 	handle("POST "+CADPath+"/{id}/claim", func(w http.ResponseWriter, r *http.Request, c domain.Credential, id string) error {
 		v, err := cad.Claim(r.Context(), c, id)

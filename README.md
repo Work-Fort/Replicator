@@ -159,12 +159,17 @@ So the environment beats the files, and both beat a flag.
 | `cad.pylon.url` | `REPLICATOR_CAD_PYLON_URL` | none | none | Daemon. The base URL of Pylon, which shows the live CAD designs to their viewers (see "Live CAD designs"). Without it there are none. |
 | `cad.pylon.source` | `REPLICATOR_CAD_PYLON_SOURCE` | none | `replicator` | Daemon. The endpoint source that Pylon has for the daemon's client certificate. |
 | `cad.pylon.project` | `REPLICATOR_CAD_PYLON_PROJECT` | none | none | Daemon. The project that the previews belong to. Needed with `cad.pylon.url`. |
-| `cad.sharkfin.url` | `REPLICATOR_CAD_SHARKFIN_URL` | none | `sharkfin.url` | Daemon. The base URL of the Sharkfin server with the channels of the designs. |
+| `cad.sharkfin.url` | `REPLICATOR_CAD_SHARKFIN_URL` | none | `sharkfin.url` | Daemon. The base URL of the Sharkfin server with the channels of the designs. What a person or an agent with a token does is done here, with that token and without the daemon's certificate. |
+| `cad.sharkfin.mtls_url` | `REPLICATOR_CAD_SHARKFIN_MTLS_URL` | none | `cad.sharkfin.url` | Daemon. The base URL of Sharkfin's listener for client certificates, where the daemon asks its own questions. Only for a Sharkfin that has one apart. |
+| `cad.mtls.bind` | `REPLICATOR_CAD_MTLS_BIND` | none | none | Daemon. The IP address and port, such as `127.0.0.1:3267`, of a listener for agents that sign in with a client certificate. Without it there is none. |
+| `cad.mtls.cert`, `cad.mtls.key` | `REPLICATOR_CAD_MTLS_CERT`, `..._KEY` | none | none | Daemon. The PEM files of that listener's own certificate. Needed with `cad.mtls.bind`. Renewed files are picked up. |
+| `cad.mtls.ca_cert` | `REPLICATOR_CAD_MTLS_CA_CERT` | none | `cad.ca_cert` | Daemon. The PEM file of the authority of the agents' certificates. |
+| `cad.mtls.agent_suffix` | `REPLICATOR_CAD_MTLS_AGENT_SUFFIX` | none | none | Daemon. What follows the agent's name in a DNS name of its certificate: with `agents.example`, `modeler.agents.example` is the agent `mtls:modeler`. It has to be what Sharkfin is set to. Without it the name is the common name, and every certificate of the authority is an agent. |
 | `cad.preview.bind` | `REPLICATOR_CAD_PREVIEW_BIND` | none | `127.0.0.1` | Daemon. The IP address that the designs' own listeners are bound to. They have no authentication: only Pylon may reach them. |
 | `cad.preview.host` | `REPLICATOR_CAD_PREVIEW_HOST` | none | `cad.preview.bind` | Daemon. The address that Pylon reaches those listeners at. |
 | `cad.preview.ports` | `REPLICATOR_CAD_PREVIEW_PORTS` | none | any free port | Daemon. Their ports, such as `4300-4399`: one for each live design. |
 | `cad.bundle` | `REPLICATOR_CAD_BUNDLE` | none | downloaded to `$XDG_STATE_HOME/replicator/cad` | Daemon. The path of the SolidCraft web editor's release archive. Its checksum has to be that of the version the daemon is built for. |
-| `cad.ca_cert`, `cad.client_cert`, `cad.client_key` | `REPLICATOR_CAD_CA_CERT`, `..._CLIENT_CERT`, `..._CLIENT_KEY` | none | those of `sharkfin.*` | Daemon. PEM files: an authority to trust beside the system's, and the certificate that Pylon and Sharkfin know the daemon by. |
+| `cad.ca_cert`, `cad.client_cert`, `cad.client_key` | `REPLICATOR_CAD_CA_CERT`, `..._CLIENT_CERT`, `..._CLIENT_KEY` | `--ca-cert`, `--client-cert`, `--client-key` (`cad`) | those of `sharkfin.*` | PEM files: an authority to trust beside the system's, and a client certificate. For the daemon, the one that Pylon and Sharkfin know it by; for `replicator cad`, the agent's own, for an `https` daemon that asks for one. |
 | `jam.fallback.exceptions` | `REPLICATOR_JAM_FALLBACK_EXCEPTIONS` | none | `1263` | Daemon. The exception codes the jam fallback is about; only shown in the report (a YAML list, or comma-separated in the environment). 1263 is "Toolhead extrusion failed". |
 
 On the server:
@@ -796,7 +801,8 @@ each operation) and as `replicator cad`:
 
 | Route | Who | |
 |---|---|---|
-| `POST /v1/cad-designs` | an agent that may write in the channel | Starts an empty design: `channel`, `title`. |
+| `POST /v1/cad-designs` | an agent that may write in the channel | Starts an empty design: `channel`, `title`. An agent with a certificate leaves out `channel`. |
+| `POST /v1/cad-designs/{id}/bind` | the owner, with a certificate | Connects the design to the live design in Chat: `live_design_id`, `channel_id`. |
 | `GET /v1/cad-designs/{id}`, `.../document` | the owner, and the people who may read the channel | Its state; the design in the editor's format. |
 | `POST /v1/cad-designs/{id}/steps` | the owner | Does one step: `generation`, `step`, `op`, `args`. |
 | `POST /v1/cad-designs/{id}/claim` | the owner | Makes the caller the only writer, with a new `generation`. |
@@ -830,16 +836,41 @@ each operation) and as `replicator cad`:
 - With `cad.bundle` the editor is only ever read from that file. If it is missing or has
   another checksum, the daemon does not start.
 
-What a caller does in the channel is done with the caller's own token, so Sharkfin has
+An agent signs in with a token of `auth.oidc.issuer`, or with a client certificate on the
+listener of `cad.mtls.bind`. That listener serves these routes, the MCP server and
+`GET /v1/health`, and nothing of the printers; a token that is sent there is ignored. The
+daemon cannot act in Chat for an agent that it has no token of, so the agent does that
+itself, with its own certificate:
+
+1. `POST /v1/cad-designs` without a channel. The answer has a `preview_ref`.
+2. `POST /api/v1/live-designs` at Sharkfin, with that `preview_ref` and the kind `cad_live`.
+3. `POST /v1/cad-designs/{id}/bind` with the ID of the answer and its `channel_id`. The
+   daemon asks Sharkfin whether the live design is live in that channel, has this preview
+   and belongs to this agent, and whether the agent may write there. It asks that again
+   for each claim and each new step.
+4. The steps. If the channel should be told of a revision, the agent sends the `PATCH`.
+5. `POST /api/v1/live-designs/{id}/end` at Sharkfin, which also ends the design here within
+   seconds. `.../end` here stops the preview at once, and ends nothing in Chat.
+
+A design that is not bound within 10 minutes is removed. An agent that may no longer write
+in the channel can change nothing, while the viewers still see the design.
+
+```sh
+replicator cad start --title Bracket --url https://replicator.example:3267 --client-cert agent.pem --client-key agent.key
+```
+
+What a caller with a token does in the channel is done with that token, so Sharkfin has
 to accept the tokens of `auth.oidc.issuer` with their audience. The daemon's certificate
 needs the endpoint source `cad.pylon.source` in Pylon, and in Sharkfin the capability
 `sharkfin:live_designs:check_access`. It asks Sharkfin two things that an older Sharkfin
 does not know: whether the caller may write in the channel (`can_write` of
 `GET /api/v1/live-designs/{id}`), without which nobody can claim, take over or save, and
 whether the session stands (`POST /api/v1/live-designs/owner-check`), without which a
-design that was ended in Chat goes on here. The conflicts (`409`) are `design_ended`,
-`stale_writer`, `stale_step`, `human_editing`, `no_viewer`, `step_timeout`, `no_editor`
-and `step_refused`.
+design that was ended in Chat goes on here. For an agent with a certificate, that check
+also has to know `expected_owner_auth_id` and `can_write`; with a Sharkfin without them the
+agent can neither bind, claim nor step. The conflicts (`409`) are `design_ended`,
+`stale_writer`, `stale_step`, `human_editing`, `no_viewer`, `step_timeout`, `no_editor`,
+`step_refused` and `already_bound`.
 
 ### What is denied
 
@@ -1450,6 +1481,7 @@ internal/
     cadpage/          the viewers' side of the live CAD designs: a listener for each, and the host page
                       of the SolidCraft web editor, which is downloaded and never committed
                       (+ browsertest, a browser and a preview proxy for tests)
+    mtls/             the TLS configurations with client certificates, whose files are read again when renewed
     pylon/            registers the live CAD designs with Pylon as preview targets
     printer/          the CC2 protocol client, its wire types, and Link, the daemon's one
                       connection (+ printertest, an in-process fake printer)

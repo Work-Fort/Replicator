@@ -392,6 +392,20 @@ type Caller struct {
 	Name string
 }
 
+// MTLSIssuer is the Issuer of an agent that is known by its client certificate. An OIDC
+// issuer is a URL, so none is the same.
+const MTLSIssuer = "mtls"
+
+// MTLSAgent is the agent that a verified client certificate names. Its Subject is what
+// Sharkfin calls its auth ID, too.
+func MTLSAgent(name string) Caller {
+	return Caller{Issuer: MTLSIssuer, Subject: MTLSIssuer + ":" + name, Type: ActorAgent}
+}
+
+// MTLS reports whether the caller is known by its client certificate. Such a caller has
+// no token that something could be done with in its name.
+func (c Caller) MTLS() bool { return c.Issuer == MTLSIssuer }
+
 // Person is the caller where InteractiveHuman holds, else nobody.
 func (c Caller) Person() Person {
 	if !c.InteractiveHuman() {

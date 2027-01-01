@@ -306,6 +306,10 @@ type ServerConfig struct {
 	Notify service.NotifyConfig
 	// CADSweep overrides how often the live CAD designs are compared with Chat.
 	CADSweep time.Duration
+	// CADBindWithin overrides how old a live CAD design gets that is not bound, and
+	// CADAgents, if set, is served instead of listening on CAD.MTLS.Bind.
+	CADBindWithin time.Duration
+	CADAgents     net.Listener
 	// LifetimeSync and LifetimeEndDelays override when the lifetime counter
 	// reads the history.
 	LifetimeSync      time.Duration
@@ -609,11 +613,18 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	}
 	// The live CAD designs have nothing to do with the printer either.
 	var cad *liveCAD
+	var agents *cadAgents
 	if cfg.CAD.Enabled() {
 		if !cfg.OIDC.Enabled() {
-			return errors.New("the live CAD designs (cad.*) need auth.oidc.issuer: only callers with a signed token can use them")
+			return errors.New("the live CAD designs (cad.*) need auth.oidc.issuer: the people who use them are known by a signed token")
 		}
-		if cad, err = openCAD(ctx, cfg.CAD, cfg.CADEditorDir, cfg.CADSweep, store, log); err != nil {
+		if cfg.CAD.MTLS.Enabled() {
+			if agents, err = listenCADAgents(ctx, cfg.CAD.MTLS, cfg.CADAgents, log); err != nil {
+				return fmt.Errorf("the live CAD designs: %w", err)
+			}
+			defer func() { _ = agents.ln.Close() }()
+		}
+		if cad, err = openCAD(ctx, cfg.CAD, cfg.CADEditorDir, cfg.CADSweep, cfg.CADBindWithin, store, log); err != nil {
 			return fmt.Errorf("the live CAD designs (cad.*): %w", err)
 		}
 		cadCtx, cadCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -914,7 +925,8 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 
 	// Build the HTTP mux.
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", httpapi.HandleHealth(health{connection, store}))
+	healthCheck := httpapi.HandleHealth(health{connection, store})
+	mux.HandleFunc("GET /v1/health", healthCheck)
 	ui := httpapi.NewUI(cfg.UI)
 	var wsPaths []string
 	if bridges != nil && cfg.OIDC.Enabled() { // nobody else can use it
@@ -982,7 +994,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		log.Info("server starting", "addr", ln.Addr().String(), "version", cfg.Version,
 			"printer", cfg.Host, "notifier", cfg.Notifier != nil,
@@ -991,6 +1003,16 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 			errCh <- err
 		}
 	}()
+
+	if agents != nil {
+		go func() {
+			log.Info("serving the live CAD designs to agents with a client certificate", "addr", agents.ln.Addr().String())
+			h := httpapi.CADAgentHandler(cad.service, cfg.Version, cfg.CAD.MTLS.AgentSuffix, healthCheck)
+			if err := agents.serve(h, readTimeout, writeTimeout); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("the listener for agents: %w", err)
+			}
+		}()
+	}
 
 	var serveErr error
 	select {
@@ -1016,6 +1038,11 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	}
 	if cad != nil {
 		cad.pages.CloseAll() // a step that is running ends
+	}
+	if agents != nil {
+		if err := agents.srv.Shutdown(shutdownCtx); err != nil {
+			log.Error("shutdown of the listener for agents", "error", err)
+		}
 	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("http shutdown", "error", err)

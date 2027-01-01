@@ -10,7 +10,7 @@ import (
 )
 
 // The live CAD designs (cad.go). What only a person may do is not here: this client
-// has only a token, and is never one.
+// has only a token or a certificate, and is never one.
 
 func cadPath(id, rest string) (string, error) {
 	return queuePath("cad-designs", "live design", id, rest)
@@ -40,6 +40,12 @@ func (c *Client) GetCAD(ctx context.Context, id string) (*replicatorv1.CADDesign
 func (c *Client) GetCADDocument(ctx context.Context, id string) (*replicatorv1.CADDocument, error) {
 	out := &replicatorv1.CADDocument{}
 	return out, c.cad(ctx, http.MethodGet, id, "/document", nil, out)
+}
+
+// BindCAD connects a design to the live design that its agent started in Chat.
+func (c *Client) BindCAD(ctx context.Context, id string, in *replicatorv1.BindCADDesignRequest) (*replicatorv1.CADDesign, error) {
+	out := &replicatorv1.CADDesign{}
+	return out, c.cad(ctx, http.MethodPost, id, "/bind", in, out)
 }
 
 // ClaimCAD makes the caller the only writer of its design.
