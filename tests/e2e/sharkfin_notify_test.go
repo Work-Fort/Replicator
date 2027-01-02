@@ -19,7 +19,7 @@ import (
 )
 
 // The notifications: the daemon posts what happens at the printer to a
-// Sharkfin channel, as text with a link, and reads nothing back.
+// Sharkfin channel, as text and a card with a link, and reads nothing back.
 
 const (
 	sharkfinToken = "sfk-e2e-token"
@@ -27,7 +27,17 @@ const (
 )
 
 // post is one message the fake Sharkfin got.
-type post struct{ channel, body, key string }
+// card is its service card, as "layout tone icon".
+type post struct{ channel, body, key, card, link string }
+
+// cards has the card of each title these tests see.
+var cards = map[string]string{
+	"Print started":        "slim info printer",
+	"Print finished":       "slim success check_circle",
+	"Print-time milestone": "slim accent clock",
+	"Printer exception":    "full danger alert_triangle",
+	"Maintenance due":      "full warning wrench",
+}
 
 // fakeSharkfin records the messages posted to it, and every other request.
 type fakeSharkfin struct {
@@ -64,7 +74,11 @@ func (f *fakeSharkfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	f.posts = append(f.posts, post{channel, m.GetBody(), m.GetIdempotencyKey()})
+	c := m.GetServiceCard()
+	f.posts = append(f.posts, post{
+		channel, m.GetBody(), m.GetIdempotencyKey(),
+		strings.Join([]string{c.GetLayout(), c.GetTone(), c.GetIcon()}, " "), c.GetAction().GetLabel() + " " + c.GetAction().GetUrl(),
+	})
 	if f.failures > 0 {
 		f.failures--
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -105,6 +119,10 @@ func (f *fakeSharkfin) wantClean(fp *fakePrinter) {
 	f.t.Helper()
 	seen := map[string]bool{}
 	for _, p := range f.got() {
+		title, _, _ := strings.Cut(strings.TrimPrefix(p.body, "**"), "**")
+		if want := cards[title]; want == "" || p.card != want || p.link != "Open printer "+scopeURL {
+			f.t.Errorf("the card of %q is %q with the link %q, want %q", p.body, p.card, p.link, want)
+		}
 		if !strings.HasSuffix(p.body, "\n\n"+scopeURL) || strings.Count(p.body, "://") != 1 {
 			f.t.Errorf("the message %q, want it to end with the one link", p.body)
 		}
@@ -153,14 +171,14 @@ func TestSharkfinNotifications(t *testing.T) {
 	n.sb.run("maintenance", "interval", "150", "--url", n.url).wantExit(t, 0)
 
 	n.startJob()
-	chat.await("replicator", "**Print started** — Printing bracket.gcode.")
+	chat.await("replicator", "**Print started** - Printing bracket.gcode.")
 	n.fp.push(`{"machine_status":{"exception_status":[206]}}`)
-	chat.await("replicator", "**Printer exception** — Chamber temperature sensor shorted (code 206).")
+	chat.await("replicator", "**Printer exception** - Chamber temperature sensor shorted (code 206).")
 	hp.set(ended("job-1", time.Hour, 45*time.Minute, 1))
 	n.finishJob()
-	chat.await("replicator", "**Print finished** — bracket.gcode is done.")
-	chat.await("milestones", "**Print-time milestone** — The printer has passed 150 h of printing")
-	chat.await("upkeep", "**Maintenance due** — Maintenance due: the printer has reached 150 h of printing")
+	chat.await("replicator", "**Print finished** - bracket.gcode is done.")
+	chat.await("milestones", "**Print-time milestone** - The printer has passed 150 h of printing")
+	chat.await("upkeep", "**Maintenance due** - Maintenance due: the printer has reached 150 h of printing")
 	if l := n.lifetime(); l.LastMilestone == nil || !l.LastMilestone.Notified {
 		t.Errorf("the milestone is not recorded as notified: %+v", l.LastMilestone)
 	}

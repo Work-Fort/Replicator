@@ -236,6 +236,7 @@ func (s *MaintenanceService) check(ctx context.Context, lt *LifetimeReport) erro
 	s.log.Info("maintenance: due", "mark_h", reached, "live_s", lt.LiveS, "notified", m.Notified)
 	if m.Notified {
 		s.cfg.Announce(domain.Notification{
+			Kind:     domain.NotifyMaintenanceDue,
 			Title:    "Maintenance due",
 			Message:  MaintenanceDueMessage(reached, r.Last, s.cfg.Location),
 			Priority: 4, Tags: []string{"wrench"},

@@ -235,11 +235,11 @@ func TestLifetimeMilestone(t *testing.T) {
 		}
 	}
 	want := domain.Notification{
-		Title: "Print-time milestone", Message: "The printer has passed 250 h of printing: 250 h 30 min in total.",
+		Kind: domain.NotifyPrintMilestone, Title: "Print-time milestone", Message: "The printer has passed 250 h of printing: 250 h 30 min in total.",
 		Priority: 3, Tags: []string{"tada"},
 	}
 	posts := r.posts.all()
-	if len(posts) != 1 || posts[0].Title != want.Title || posts[0].Message != want.Message || posts[0].Priority != 3 {
+	if len(posts) != 1 || posts[0].Kind != want.Kind || posts[0].Title != want.Title || posts[0].Message != want.Message || posts[0].Priority != 3 {
 		t.Fatalf("posts: %+v, want one: %+v", posts, want)
 	}
 	r.restart(50)

@@ -400,7 +400,7 @@ func (s *SpoolService) warnLow(ctx context.Context, st *domain.Status, tally *do
 		u.SpoolNumber(), describeSpool(u), left, u.UsedG, capacity, fileName(tally.Filename), need)
 	s.log.Info("spool tracking: spool nearly empty", "spool", u.SpoolNumber(), "left_g", left, "need_g", need)
 	if s.cfg.Announce != nil {
-		s.cfg.Announce(domain.Notification{Title: "Spool nearly empty", Message: msg, Priority: 4, Tags: []string{"warning"}})
+		s.cfg.Announce(domain.Notification{Kind: domain.NotifySpoolNearlyEmpty, Title: "Spool nearly empty", Message: msg, Priority: 4, Tags: []string{"warning"}})
 	}
 	return nil
 }

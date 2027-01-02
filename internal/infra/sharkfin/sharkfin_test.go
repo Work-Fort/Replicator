@@ -34,7 +34,7 @@ import (
 
 const token = "sfk-test-token"
 
-var finished = domain.Notification{Title: "Print finished", Message: "bracket.gcode is done.", Priority: 4, Tags: []string{"tag"}, Key: "finished"}
+var finished = domain.Notification{Kind: domain.NotifyPrintFinished, Title: "Print finished", Message: "bracket.gcode is done.", Priority: 4, Tags: []string{"tag"}, Key: "finished"}
 
 // call is one request the fake server got.
 type call struct {
@@ -120,16 +120,16 @@ func TestNotifySendsATypedMessage(t *testing.T) {
 		t.Errorf("the request: %+v", c)
 	}
 	m := message(t, c.body)
-	if want := "**Print finished** — bracket.gcode is done."; m.GetBody() != want {
+	if want := "**Print finished** - bracket.gcode is done."; m.GetBody() != want {
 		t.Errorf("body %q, want %q", m.GetBody(), want)
 	}
-	// Text only, in snake_case: no card, no action, no thread, no attachment.
+	// Text and the read-only card, in snake_case: no A2UI, no thread, no attachment.
 	var raw map[string]any
 	if err := json.Unmarshal(c.body, &raw); err != nil {
 		t.Fatal(err)
 	}
 	for k := range raw {
-		if k != "body" && k != "idempotency_key" && k != "mentions" {
+		if k != "body" && k != "idempotency_key" && k != "mentions" && k != "service_card" {
 			t.Errorf("the message has the field %q: %s", k, c.body)
 		}
 	}
@@ -154,12 +154,12 @@ func TestNotifyWithoutAToken(t *testing.T) {
 
 func TestFormat(t *testing.T) {
 	for _, tc := range []struct{ name, scope, title, message, want string }{
-		{"plain", "", "Print started", "Printing bracket_v2.gcode.", "**Print started** — Printing bracket_v2.gcode."},
-		{"with the link", "https://fort.example/replicator", "Print started", "Printing a.gcode.", "**Print started** — Printing a.gcode.\n\nhttps://fort.example/replicator"},
+		{"plain", "", "Print started", "Printing bracket_v2.gcode.", "**Print started** - Printing bracket_v2.gcode."},
+		{"with the link", "https://fort.example/replicator", "Print started", "Printing a.gcode.", "**Print started** - Printing a.gcode.\n\nhttps://fort.example/replicator"},
 		{"no message", "", "Emergency stop", "", "**Emergency stop**"},
 		{"no title", "", "", "Hello.", "Hello."},
-		{"markdown in a file name", "", "T", "[x](y) _a_ **b** `c` <d> ~e~ \\", `**T** — \[x\](y) \_a\_ \*\*b\*\* \` + "`c\\`" + ` \<d\> \~e\~ \\`},
-		{"on one line", "", "T", " a\n\n# b\r\tc\x00d ", "**T** — a # b c d"},
+		{"markdown in a file name", "", "T", "[x](y) _a_ **b** `c` <d> ~e~ \\", `**T** - \[x\](y) \_a\_ \*\*b\*\* \` + "`c\\`" + ` \<d\> \~e\~ \\`},
+		{"on one line", "", "T", " a\n\n# b\r\tc\x00d ", "**T** - a # b c d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := &Notifier{scopeURL: tc.scope}
