@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -24,6 +25,11 @@ import (
 // has its configuration from the environment: it starts and stores a file where nothing
 // can be written.
 func TestCloudModeZeroHostDiskCommand(t *testing.T) {
+	t.Run("files in the bucket", func(t *testing.T) { testCloudZeroDiskCommand(t, false) })
+	t.Run("files in the database", func(t *testing.T) { testCloudZeroDiskCommand(t, true) })
+}
+
+func testCloudZeroDiskCommand(t *testing.T, inDB bool) {
 	dsn := cmp.Or(daemon.Databases(t)["postgres"], ":memory:")
 	check := daemon.GuardDisk(t)
 	files, iss := s3test.New(t), oidctest.New(t)
@@ -35,12 +41,18 @@ func TestCloudModeZeroHostDiskCommand(t *testing.T) {
 	_, port, _ := net.SplitHostPort(address)
 	_ = ln.Close()
 	s3 := daemon.CloudS3(files)
-	for k, v := range map[string]string{
-		"DB": dsn, "PORT": port, "ACTUATION_ENABLE": "true", "AUTH_OIDC_ISSUER": iss.URL,
-		"AUTH_OIDC_GRANTS":     `[{"subject":"usr_kim","printers":["*","unassigned"],"permissions":["*"]}]`,
+	env, objects := map[string]string{
 		"ARTIFACT_S3_ENDPOINT": s3.Endpoint, "ARTIFACT_S3_BUCKET": s3.Bucket, "ARTIFACT_S3_REGION": s3.Region,
 		"ARTIFACT_S3_ACCESS_KEY_ID": s3.AccessKeyID.Reveal(), "ARTIFACT_S3_SECRET_ACCESS_KEY": s3.SecretAccessKey.Reveal(),
-	} {
+	}, 1
+	if inDB {
+		env, objects = map[string]string{"ARTIFACT_BACKEND": "db"}, 0
+	}
+	maps.Copy(env, map[string]string{
+		"DB": dsn, "PORT": port, "ACTUATION_ENABLE": "true", "AUTH_OIDC_ISSUER": iss.URL,
+		"AUTH_OIDC_GRANTS": `[{"subject":"usr_kim","printers":["*","unassigned"],"permissions":["*"]}]`,
+	})
+	for k, v := range env {
 		t.Setenv("REPLICATOR_"+k, v)
 	}
 	var stderr strings.Builder
@@ -78,7 +90,7 @@ func TestCloudModeZeroHostDiskCommand(t *testing.T) {
 	}
 	const form = "--b\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nARTIFACT_KIND_GCODE\r\n" +
 		"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"part.gcode\"\r\n\r\nG28\n\r\n--b--\r\n"
-	if status, body := send(http.MethodPost, "/v1/artifacts", "multipart/form-data; boundary=b", form); status != http.StatusCreated || len(files.Keys()) != 1 {
+	if status, body := send(http.MethodPost, "/v1/artifacts", "multipart/form-data; boundary=b", form); status != http.StatusCreated || len(files.Keys()) != objects {
 		t.Errorf("the upload: HTTP %d %s, the bucket has %q", status, body, files.Keys())
 	}
 	// The daemon serves, so it is this signal's only receiver.

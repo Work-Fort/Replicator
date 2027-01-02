@@ -44,6 +44,7 @@ import (
 	"github.com/Work-Fort/Replicator/internal/cli/exit"
 	"github.com/Work-Fort/Replicator/internal/config"
 	"github.com/Work-Fort/Replicator/internal/domain"
+	"github.com/Work-Fort/Replicator/internal/infra/artifactdb"
 	"github.com/Work-Fort/Replicator/internal/infra/artifactfs"
 	"github.com/Work-Fort/Replicator/internal/infra/artifacts3"
 	"github.com/Work-Fort/Replicator/internal/infra/bambuprinter"
@@ -151,10 +152,10 @@ func run(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-	// With its state in PostgreSQL and its files in a bucket the daemon keeps nothing on
-	// this host, so the editor is not downloaded to it either.
+	// With its state in PostgreSQL and its files there or in a bucket the daemon keeps
+	// nothing on this host, so the editor is not downloaded to it either.
 	editorDir := filepath.Join(config.StatePath(), "cad")
-	if db.IsPostgres(dsn) && artifacts.S3.Enabled() {
+	if db.IsPostgres(dsn) && (artifacts.S3.Enabled() || artifacts.DB) {
 		editorDir = ""
 	}
 
@@ -271,8 +272,8 @@ type ServerConfig struct {
 	// Lifetime configures the lifetime counter's milestones.
 	Lifetime config.LifetimeSettings
 
-	// Artifacts configures the stored files. Without a directory and a bucket there
-	// are none, and no routes for them (tests).
+	// Artifacts configures the stored files. Without a directory and a bucket, and
+	// where they are not in the database, there are none, and no routes for them (tests).
 	Artifacts config.ArtifactSettings
 
 	// QueueClients are the callers that may use the print queues, which there
@@ -472,9 +473,23 @@ type artifactStorage interface {
 	domain.ArtifactObjectReader
 }
 
-// openStorage opens the bucket or the directory of the configuration, or returns nil
-// where it has neither.
-func openStorage(ctx context.Context, cfg config.ArtifactSettings, store domain.ArtifactStore, log *slog.Logger) (artifactStorage, error) {
+// artifactRecords is the database, as the stored files need it.
+type artifactRecords interface {
+	domain.ArtifactStore
+	domain.ArtifactBlobStore
+}
+
+// openStorage opens the bucket, the database or the directory of the configuration, or
+// returns nil where it has none.
+func openStorage(ctx context.Context, cfg config.ArtifactSettings, store artifactRecords, log *slog.Logger) (artifactStorage, error) {
+	// The daemon starts without the storage, too.
+	clean := func(s interface{ Clean(context.Context) error }) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := s.Clean(ctx); err != nil {
+			log.Warn("removing the uploads an earlier run left failed", "error", err)
+		}
+	}
 	switch {
 	case cfg.S3.Enabled():
 		s, err := artifacts3.New(artifacts3.Config{
@@ -484,12 +499,14 @@ func openStorage(ctx context.Context, cfg config.ArtifactSettings, store domain.
 		if err != nil {
 			return nil, err
 		}
-		// The daemon starts without the storage, too.
-		cleanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := s.Clean(cleanCtx); err != nil {
-			log.Warn("removing the uploads an earlier run left failed", "error", err)
+		clean(s)
+		return s, nil
+	case cfg.DB:
+		s, err := artifactdb.Open(ctx, artifactdb.Config{Blobs: store, Records: store, Path: httpapi.ObjectsPath, BaseURL: cfg.URL})
+		if err != nil {
+			return nil, err
 		}
+		clean(s)
 		return s, nil
 	case cfg.Dir != "":
 		s, err := artifactfs.Open(artifactfs.Config{Dir: cfg.Dir, Records: store, Path: httpapi.ObjectsPath, BaseURL: cfg.URL})
@@ -503,7 +520,7 @@ func openStorage(ctx context.Context, cfg config.ArtifactSettings, store domain.
 
 // openArtifacts opens the storage of the files and cleans up after an earlier
 // run. Without one in the configuration all it returns is nil.
-func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store domain.ArtifactStore, access *service.AccessControl, log *slog.Logger) (*service.ArtifactService, artifactStorage, error) {
+func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store artifactRecords, access *service.AccessControl, log *slog.Logger) (*service.ArtifactService, artifactStorage, error) {
 	storage, err := openStorage(ctx, cfg, store, log)
 	if storage == nil || err != nil {
 		return nil, nil, err
@@ -657,7 +674,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// gets no port to it.
 	artifacts, objects, err := openArtifacts(ctx, cfg.Artifacts, store, access, log)
 	if err != nil {
-		return fmt.Errorf("the stored files (artifact.dir, artifact.url, artifact.s3.*): %w", err)
+		return fmt.Errorf("the stored files (artifact.backend, artifact.dir, artifact.url, artifact.s3.*): %w", err)
 	}
 	// The live CAD designs have nothing to do with the printer either.
 	var cad *liveCAD

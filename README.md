@@ -129,7 +129,8 @@ So the environment beats the files, and both beat a flag.
 | `auth.oidc.jwks_url` | `REPLICATOR_AUTH_OIDC_JWKS_URL` | none | from `<issuer>/.well-known/openid-configuration` | Daemon. Where the issuer's keys are. |
 | `auth.oidc.audience` | `REPLICATOR_AUTH_OIDC_AUDIENCE` | none | any | Daemon. The `aud` a token must have. Set it where the issuer makes tokens for other services too. |
 | `auth.oidc.grants` | `REPLICATOR_AUTH_OIDC_GRANTS` (JSON) | none | none | Daemon. What the callers of the issuer may do: a list of `subject`, `printers` and `permissions`. |
-| `artifact.dir` | `REPLICATOR_ARTIFACT_DIR` | none | `$XDG_STATE_HOME/replicator/artifacts` | Daemon. The directory of the stored files. One daemon uses it at a time. Not used with `artifact.s3.bucket`. |
+| `artifact.backend` | `REPLICATOR_ARTIFACT_BACKEND` | none | `s3` with `artifact.s3.bucket`, else `fs` | Daemon. Where the stored files are kept: `fs` (a directory), `s3` (a bucket) or `db` (the daemon's database, see "Stored files in the database"). |
+| `artifact.dir` | `REPLICATOR_ARTIFACT_DIR` | none | `$XDG_STATE_HOME/replicator/artifacts` | Daemon. The directory of the stored files. One daemon uses it at a time. Used with the `fs` backend only. |
 | `artifact.s3.bucket` | `REPLICATOR_ARTIFACT_S3_BUCKET` | none | none | Daemon. Keeps the stored files in this bucket of an S3-compatible storage (Amazon S3, Cloudflare R2, MinIO) and not in a directory (see "Stored files in a bucket"). |
 | `artifact.s3.endpoint` | `REPLICATOR_ARTIFACT_S3_ENDPOINT` | none | none | Daemon. The address of the storage: `https://` or `http://` and a host, without the bucket. Needed with a bucket. |
 | `artifact.s3.public_endpoint` | `REPLICATOR_ARTIFACT_S3_PUBLIC_ENDPOINT` | none | `artifact.s3.endpoint` | Daemon. The address of the storage in the download links, where clients reach it at another one than the daemon. |
@@ -139,7 +140,7 @@ So the environment beats the files, and both beat a flag.
 | `artifact.s3.access_key_id`, `artifact.s3.secret_access_key` | `REPLICATOR_ARTIFACT_S3_ACCESS_KEY_ID`, `..._SECRET_ACCESS_KEY` | none | none | Daemon. The keys of the storage. Needed with a bucket. Secrets. |
 | `artifact.url` | `REPLICATOR_ARTIFACT_URL` | none | `http://` and the host the link was asked for at | Daemon. The address clients reach the daemon's listener at, for the download links: `http://` or `https://` and a host, without a path. Set it where requests for links come through a gateway or a TLS proxy. Not used with `artifact.s3.bucket`. |
 | `artifact.link.ttl` | `REPLICATOR_ARTIFACT_LINK_TTL` | none | `300` | Daemon. Seconds a download link works. |
-| `artifact.max.size` | `REPLICATOR_ARTIFACT_MAX_SIZE` | none | `1024` | Daemon. The largest file that is stored, in MiB. `0`: any. |
+| `artifact.max.size` | `REPLICATOR_ARTIFACT_MAX_SIZE` | none | `1024`, or `256` with the `db` backend | Daemon. The largest file that is stored, in MiB. `0`: any. |
 | `artifact.timelapse.max.age`, `artifact.snapshot.max.age` | `REPLICATOR_ARTIFACT_TIMELAPSE_MAX_AGE`, `..._SNAPSHOT_MAX_AGE` | none | `0` | Daemon. Days a stored timelapse or snapshot is kept. `0`: until it is deleted. |
 | `artifact.timelapse.max.size`, `artifact.snapshot.max.size` | `REPLICATOR_ARTIFACT_TIMELAPSE_MAX_SIZE`, `..._SNAPSHOT_MAX_SIZE` | none | `0` | Daemon. MiB that all stored timelapses, or all snapshots, may take up; the oldest are deleted first. `0`: no limit. |
 | `token` | `REPLICATOR_TOKEN` | none | none | Client. The token the commands send. A secret. |
@@ -175,7 +176,7 @@ So the environment beats the files, and both beat a flag.
 | `cad.preview.bind` | `REPLICATOR_CAD_PREVIEW_BIND` | none | `127.0.0.1` | Daemon. The IP address that the designs' own listeners are bound to. They have no authentication: only Pylon may reach them. |
 | `cad.preview.host` | `REPLICATOR_CAD_PREVIEW_HOST` | none | `cad.preview.bind` | Daemon. The address that Pylon reaches those listeners at. |
 | `cad.preview.ports` | `REPLICATOR_CAD_PREVIEW_PORTS` | none | any free port | Daemon. Their ports, such as `4300-4399`: one for each live design. |
-| `cad.bundle` | `REPLICATOR_CAD_BUNDLE` | none | downloaded to `$XDG_STATE_HOME/replicator/cad` | Daemon. The path of the SolidCraft web editor's release archive. Its checksum has to be that of the version the daemon is built for. With PostgreSQL and `artifact.s3.bucket` it is not downloaded, and without this key there is no editor (see "A daemon that writes nothing to its host"). |
+| `cad.bundle` | `REPLICATOR_CAD_BUNDLE` | none | downloaded to `$XDG_STATE_HOME/replicator/cad` | Daemon. The path of the SolidCraft web editor's release archive. Its checksum has to be that of the version the daemon is built for. With PostgreSQL and the stored files in a bucket or in the database it is not downloaded, and without this key there is no editor (see "A daemon that writes nothing to its host"). |
 | `cad.ca_cert`, `cad.client_cert`, `cad.client_key` | `REPLICATOR_CAD_CA_CERT`, `..._CLIENT_CERT`, `..._CLIENT_KEY` | `--ca-cert`, `--client-cert`, `--client-key` (`cad`) | those of `sharkfin.*` | PEM files: an authority to trust beside the system's, and a client certificate. For the daemon, the one that Pylon and Sharkfin know it by; for `replicator cad`, the agent's own, for an `https` daemon that asks for one. |
 | `jam.fallback.exceptions` | `REPLICATOR_JAM_FALLBACK_EXCEPTIONS` | none | `1263` | Daemon. The exception codes the jam fallback is about; only shown in the report (a YAML list, or comma-separated in the environment). 1263 is "Toolhead extrusion failed". |
 
@@ -659,9 +660,39 @@ The same holds for these files as for those in a directory, except:
   records of the files it had, so move the objects (`models/`, `gcode/`, `timelapses/`,
   `snapshots/`, with the same names) before the daemon starts with the other storage.
 
+#### Stored files in the database
+
+With `artifact.backend: db` the files are in the daemon's own database, SQLite or
+PostgreSQL. There is nothing else to set up, and one backup has everything.
+
+```yaml
+# config.yaml of the daemon
+artifact:
+  backend: db
+```
+
+The same holds for these files as for those in a directory, also for the links, which the
+daemon serves itself and signs with a key that is in the database. Except:
+
+- **Size**: a file is stored in pieces of 1 MiB, one of which is in memory at a time, so
+  neither database limits how large it can be. By default the daemon takes up to 256 MiB
+  here, because each file makes the database and all its backups larger.
+  `artifact.max.size` sets another limit, or none. A directory or a bucket suits many
+  large files, such as timelapses, better.
+- **Space**: the database uses the space of deleted files again, but its files on the disk
+  do not get smaller by themselves. `VACUUM` does that on SQLite, and `VACUUM FULL` on
+  PostgreSQL.
+- **Who can read the database** can read the files and make links to them.
+- **Unfinished uploads**: the daemon removes what is older than a day when it starts.
+- Files are not moved between a directory, a bucket and the database. The records of the
+  files that were stored elsewhere stay, and their links fail. Delete such files before
+  the change, and store them again after it.
+- A daemon of a version before this one cannot use the files. Migration `013` rolled back
+  deletes them.
+
 #### A daemon that writes nothing to its host
 
-With a PostgreSQL DSN in `db` and with `artifact.s3.bucket`, the daemon writes no file and
+With a PostgreSQL DSN in `db` and with `artifact.s3.bucket` or `artifact.backend: db`, the daemon writes no file and
 makes no directory, so it runs with a read-only file system. That takes:
 
 - no printer of its own: without `host` and without a printer list, it only has those
@@ -1553,9 +1584,12 @@ internal/
     sealbox/          encrypts the access codes for the database
     db/               picks the store by the DSN
     storetest/        the store's contract, run against both
-    artifactfs/       the stored files in a directory, and the signed links to them
+    artifactfs/       the stored files in a directory
+                      (+ linktest, the contract of the links, run against both)
     artifacts3/       the stored files in a bucket of an S3-compatible storage
                       (+ s3test, an in-memory storage for tests)
+    artifactdb/       the stored files in the database
+    artifactlink/     the signed links of artifactfs and artifactdb, and their answers
     oidcauth/         the signed tokens of an OpenID Connect issuer, and who of them is a person
     sharkfin/         the notifications, as messages in a Sharkfin channel
     localfs/          local files: the directory videos are saved in; the upload spool (not wired)
@@ -1588,13 +1622,14 @@ tests/e2e/            end-to-end tests of the built binary (a module of its own)
 | `LocalFiles`, `Spooler` | a local file's size; an upload kept on disk on its way | `localfs.Files`, `localfs.Spool`; not wired |
 | `SaveDir` | a directory downloads are saved in | `localfs.SaveDir` |
 | `QueueStore` | the print queues, the confirmations and their audit log | `sqlite.Store`, `postgres.Store` |
-| `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage`, `artifacts3.Storage` |
+| `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage`, `artifacts3.Storage`, `artifactdb.Storage` |
 | `QueueDriver` | uploads a file, starts, pauses, resumes, cancels and stops | `printer.QueueDriver` and `bambuprinter.Printer`, with `actuation.enable` only; `fakeprinter.Machine` in tests |
 | `ArtifactUploader`, `ConnectionObserver` | a `QueueDriver` whose printer side fetches files itself; one that is told its connection's stored generation | `service.BridgeService`'s printers |
 | `CredentialStore`, `PrinterConfigureAuthorizer` | the encrypted access codes; who may change one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
 | `CredentialSealer`, `CredentialProber` | encrypts an access code; tries one on the printer | `sealbox.Box`; `printer.Prober`, `bambuprinter.Prober` |
 | `BridgeStore`, `BridgeAuthorizer` | the bridged printers and whose they are; who may bridge one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
-| `ArtifactStoragePort` | the bytes of the stored files, and signed links to them | `artifactfs.Storage`, `artifacts3.Storage` |
+| `ArtifactStoragePort` | the bytes of the stored files, and signed links to them | `artifactfs.Storage`, `artifacts3.Storage`, `artifactdb.Storage` |
+| `ArtifactBlobStore` | the bytes of the stored files in the database, in chunks, and the key of their links | `sqlite.Store`, `postgres.Store` |
 | `ArtifactStore` | the stored files' records | `sqlite.Store`, `postgres.Store` |
 | `ArtifactAuthorizer`, `StorageUsageAuthorizer` | what a caller may do with the stored files, and learn of the storage | `service.AccessControl` |
 | `Notifier` | deliver one notification | `sharkfin.Notifier` |

@@ -293,10 +293,15 @@ func TestRunServerLoopbackGuard(t *testing.T) {
 // download link of a daemon on loopback, as Scope's 3D preview does, and
 // nothing else of it.
 func TestRunServerCrossOriginLinks(t *testing.T) {
+	for name, files := range map[string]config.ArtifactSettings{"fs": {Dir: t.TempDir()}, "db": {DB: true}} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); testCrossOriginLinks(t, files) })
+	}
+}
+
+func testCrossOriginLinks(t *testing.T, files config.ArtifactSettings) {
 	const origin = "https://scope.example"
-	d := startDaemon(t, func(cfg *ServerConfig) {
-		cfg.Artifacts = config.ArtifactSettings{Dir: t.TempDir(), LinkTTL: 2 * time.Second}
-	})
+	files.LinkTTL = 2 * time.Second
+	d := startDaemon(t, func(cfg *ServerConfig) { cfg.Artifacts = files })
 	do := func(method, u, origin, contentType, body string) (*http.Response, string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, u, strings.NewReader(body))

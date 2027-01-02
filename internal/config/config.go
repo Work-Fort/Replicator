@@ -147,15 +147,19 @@ const (
 	// KeyOIDCGrants is a list of what the callers of the issuer may do, each with
 	// "subject", "printers" and "permissions". In the environment it is JSON.
 	KeyOIDCGrants = "auth.oidc.grants"
+	// KeyArtifactBackend is where the stored files are: BackendFS, BackendS3 or
+	// BackendDB. Empty: in the bucket if there is one, else in the directory.
+	KeyArtifactBackend = "artifact.backend"
 	// KeyArtifactDir is the directory of the stored files. Empty: "artifacts"
-	// in the state directory. It is not used with KeyArtifactS3Bucket.
+	// in the state directory. It is used with BackendFS only.
 	KeyArtifactDir = "artifact.dir"
 	// KeyArtifactURL is the address clients reach the daemon's listener at,
 	// for the download links. Empty: the host of the request.
 	KeyArtifactURL = "artifact.url"
 	// KeyArtifactLinkTTL is how long a download link works, in seconds.
 	KeyArtifactLinkTTL = "artifact.link.ttl"
-	// KeyArtifactMaxSize is the largest file that is stored, in MiB; 0: any.
+	// KeyArtifactMaxSize is the largest file that is stored, in MiB; 0: any. Empty:
+	// DefaultArtifactMaxMiB, or DefaultArtifactDBMaxMiB with BackendDB.
 	KeyArtifactMaxSize = "artifact.max.size"
 	// The limits of the bulky files, each 0 for none: how many days one is
 	// kept, and how many MiB all of the kind may take up.
@@ -164,7 +168,7 @@ const (
 	KeySnapshotMaxAge   = "artifact.snapshot.max.age"
 	KeySnapshotMaxSize  = "artifact.snapshot.max.size"
 	// KeyArtifactS3Bucket is the bucket of an S3-compatible storage that the stored
-	// files are kept in. Empty: they are in KeyArtifactDir. The storage is at
+	// files are kept in. The storage is at
 	// KeyArtifactS3Endpoint, and in the download links at KeyArtifactS3PublicEndpoint
 	// (empty: the same). KeyArtifactS3Prefix is what the objects' names begin with, and
 	// with KeyArtifactS3PathStyle the bucket is in the path of an address and not in
@@ -227,7 +231,7 @@ const (
 	KeyCADPreviewPorts = "cad.preview.ports"
 	// KeyCADBundle is the path of the editor's release archive. Empty: it is
 	// downloaded to the state directory, unless the daemon keeps nothing on this host
-	// (PostgreSQL and KeyArtifactS3Bucket): then there is no editor.
+	// (PostgreSQL, and BackendS3 or BackendDB): then there is no editor.
 	KeyCADBundle = "cad.bundle"
 	// The PEM files for Pylon and Sharkfin. Empty: those of sharkfin.*.
 	KeyCADCACert     = "cad.ca_cert"

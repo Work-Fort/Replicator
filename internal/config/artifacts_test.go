@@ -100,3 +100,57 @@ func TestArtifactS3Settings(t *testing.T) {
 		}
 	}
 }
+
+func TestArtifactBackend(t *testing.T) {
+	isolate(t)
+	files := filepath.Join(StatePath(), "artifacts")
+	bucket := map[string]string{"S3_ENDPOINT": "https://s3.example", "S3_BUCKET": "files", "S3_ACCESS_KEY_ID": "key-id", "S3_SECRET_ACCESS_KEY": "hunter2secret"}
+	for name, tc := range map[string]struct {
+		backend string
+		s3      bool
+		env     map[string]string
+		dir     string
+		db      bool
+		maxMiB  int64
+		fails   string
+	}{
+		"none":              {dir: files, maxMiB: 1024},
+		"fs":                {backend: "fs", dir: files, maxMiB: 1024},
+		"fs elsewhere":      {backend: "fs", env: map[string]string{"DIR": "/srv/files"}, dir: "/srv/files", maxMiB: 1024},
+		"a bucket":          {s3: true, maxMiB: 1024},
+		"s3":                {backend: "s3", s3: true, maxMiB: 1024},
+		"db":                {backend: "db", db: true, maxMiB: 256},
+		"db, a directory":   {backend: "db", env: map[string]string{"DIR": "/srv/files"}, db: true, maxMiB: 256},
+		"db, larger":        {backend: "db", env: map[string]string{"MAX_SIZE": "4096"}, db: true, maxMiB: 4096},
+		"db, any size":      {backend: "db", env: map[string]string{"MAX_SIZE": "0"}, db: true},
+		"s3 without bucket": {backend: "s3", fails: KeyArtifactS3Bucket},
+		"fs with a bucket":  {backend: "fs", s3: true, fails: KeyArtifactS3Bucket},
+		"db with a bucket":  {backend: "db", s3: true, fails: KeyArtifactS3Bucket},
+		"another":           {backend: "tape", fails: KeyArtifactBackend},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("REPLICATOR_ARTIFACT_BACKEND", tc.backend)
+			for k, v := range tc.env {
+				t.Setenv("REPLICATOR_ARTIFACT_"+k, v)
+			}
+			if tc.s3 {
+				for k, v := range bucket {
+					t.Setenv("REPLICATOR_ARTIFACT_"+k, v)
+				}
+			}
+			if err := Load(); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Artifacts()
+			if tc.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.fails) {
+					t.Errorf("%v, want an error about %s", err, tc.fails)
+				}
+				return
+			}
+			if err != nil || s.Dir != tc.dir || s.DB != tc.db || s.S3.Enabled() != tc.s3 || s.MaxBytes != tc.maxMiB<<20 {
+				t.Errorf("%+v, %v; want %+v", s, err, tc)
+			}
+		})
+	}
+}

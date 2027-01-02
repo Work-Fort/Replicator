@@ -40,12 +40,16 @@ linters:
         adapters:
           # An adapter does not reach into another adapter: what it needs from
           # one comes in as a port. (Tests wire the real ones together.)
+          # artifactlink is none, but what two of the storages have in common.
+          list-mode: lax
           files:
             - "**/internal/infra/elegooslicer/**"
             - "**/internal/infra/httpapi/**"
             - "**/internal/infra/localfs/**"
             - "**/internal/infra/artifactfs/**"
             - "**/internal/infra/artifacts3/**"
+            - "**/internal/infra/artifactdb/**"
+            - "**/internal/infra/artifactlink/**"
             - "**/internal/infra/sqlite/**"
             - "**/internal/infra/postgres/**"
             - "**/internal/infra/sharkfin/**"
@@ -54,6 +58,8 @@ linters:
             - "**/internal/infra/pylon/**"
             - "**/internal/infra/cadpage/*.go"
             - "!$test"
+          allow:
+            - github.com/Work-Fort/Replicator/internal/infra/artifactlink
           deny:
             - pkg: github.com/Work-Fort/Replicator/internal/infra
               desc: adapters talk to each other through domain ports

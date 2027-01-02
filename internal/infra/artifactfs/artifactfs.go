@@ -1,6 +1,7 @@
 // Package artifactfs keeps the artifacts' files in a directory of this host,
 // and serves them itself through links it signs. It implements
-// domain.ArtifactStoragePort. Package artifacts3 does for a bucket.
+// domain.ArtifactStoragePort. Package artifacts3 does for a bucket, and artifactdb for
+// the database.
 //
 // The directory holds:
 //
@@ -12,7 +13,6 @@ package artifactfs
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,37 +20,27 @@ import (
 	"hash"
 	"io"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
+	"github.com/Work-Fort/Replicator/internal/infra/artifactlink"
 )
 
 const (
 	stagingDir = "staging"
 	keyFile    = "link.key"
-	keySize    = 32
 )
-
-// Records is where the storage looks up what it serves.
-type Records interface {
-	// GetArtifactVersion fails with domain.ErrNotFound, also for an artifact
-	// that was deleted.
-	GetArtifactVersion(ctx context.Context, version string) (*domain.Artifact, error)
-}
 
 // Config is what a Storage works with. All but BaseURL and Now is required.
 type Config struct {
 	// Dir is the directory. It is made if it is not there.
 	Dir string
 	// Records are the artifacts' records.
-	Records Records
+	Records artifactlink.Records
 	// Path is the path the Storage is served under, with a "/" at its end.
 	Path string
 	// BaseURL is the address clients reach the listener at, such as
@@ -63,8 +53,8 @@ type Config struct {
 
 // Storage is the directory. It is an http.Handler, for the links.
 type Storage struct {
-	cfg Config
-	key []byte
+	*artifactlink.Links
+	dir string
 }
 
 var (
@@ -75,11 +65,8 @@ var (
 // Open prepares the directory, and drops the uploads an earlier run left
 // unfinished. One daemon uses a directory at a time.
 func Open(cfg Config) (*Storage, error) {
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
 	if cfg.BaseURL != "" {
-		if err := CheckBaseURL(cfg.BaseURL); err != nil {
+		if err := artifactlink.CheckBaseURL(cfg.BaseURL); err != nil {
 			return nil, err
 		}
 	}
@@ -101,17 +88,14 @@ func Open(cfg Config) (*Storage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("key of the download links: %w", err)
 	}
-	return &Storage{cfg: cfg, key: key}, nil
-}
-
-// CheckBaseURL fails with domain.ErrInvalidInput unless raw is the http or
-// https address of a host, and nothing more.
-func CheckBaseURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.Scheme+"://"+u.Host != raw {
-		return domain.Invalidf("the address for download links must be http:// or https:// and a host, without a path")
+	s := &Storage{dir: cfg.Dir}
+	s.Links, err = artifactlink.New(artifactlink.Config{
+		Key: key, Records: cfg.Records, Path: cfg.Path, BaseURL: cfg.BaseURL, Now: cfg.Now, Open: s.open,
+	})
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return s, nil
 }
 
 // loadKey returns the key in dir, and makes one the first time. It is kept,
@@ -120,8 +104,7 @@ func loadKey(dir string) ([]byte, error) {
 	path := filepath.Join(dir, keyFile)
 	fi, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		key := make([]byte, keySize)
-		_, _ = rand.Read(key) // it never fails
+		key := artifactlink.NewKey()
 		// Written beside it first: a key is there whole or not at all.
 		tmp := filepath.Join(dir, stagingDir, "upload-key")
 		if err := os.WriteFile(tmp, key, 0o600); err != nil {
@@ -136,21 +119,17 @@ func loadKey(dir string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is open to others: make it readable by its owner only (chmod 600)", path)
 	}
 	key, err := os.ReadFile(path)
-	if err == nil && len(key) != keySize {
+	if err == nil && len(key) != artifactlink.KeySize {
 		err = fmt.Errorf("%s is not a key: remove it to have a new one made", path)
 	}
 	return key, err
 }
 
-// versionPattern is what a version looks like. It becomes a file's name, so
-// nothing else gets near the file system.
-var versionPattern = regexp.MustCompile(`^ver_[0-9a-f-]{36}$`)
-
 func (s *Storage) path(area, version string) (string, error) {
-	if !slices.Contains(domain.ArtifactAreas, area) || !versionPattern.MatchString(version) {
-		return "", fmt.Errorf("artifact storage: no such place: %q, %q", area, version)
+	if err := artifactlink.CheckPlace(area, version); err != nil {
+		return "", err
 	}
-	return filepath.Join(s.cfg.Dir, area, version), nil
+	return filepath.Join(s.dir, area, version), nil
 }
 
 // staged is an upload in the staging directory.
@@ -170,7 +149,7 @@ func (s *Storage) Stage(_ context.Context, area string, r io.Reader, maxBytes in
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.CreateTemp(filepath.Join(s.cfg.Dir, stagingDir), "upload-*")
+	f, err := os.CreateTemp(filepath.Join(s.dir, stagingDir), "upload-*")
 	if err != nil {
 		return nil, fmt.Errorf("artifact storage: %w", err)
 	}
@@ -256,5 +235,23 @@ func (s *Storage) Remove(_ context.Context, area, version string) error {
 	return nil
 }
 
-// SafeInline: ServeHTTP sends every header that inline needs.
-func (s *Storage) SafeInline() bool { return true }
+// open opens an artifact's file, which must be as long as its record says.
+func (s *Storage) open(_ context.Context, a *domain.Artifact) (io.ReadSeekCloser, error) {
+	path, err := s.path(a.Kind.Area(), a.Version)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && fi.Size() != a.SizeBytes {
+		err = fmt.Errorf("the file of artifact %s has %d bytes instead of %d", a.ID, fi.Size(), a.SizeBytes)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
