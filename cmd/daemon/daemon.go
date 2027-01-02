@@ -33,6 +33,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -44,6 +45,7 @@ import (
 	"github.com/Work-Fort/Replicator/internal/config"
 	"github.com/Work-Fort/Replicator/internal/domain"
 	"github.com/Work-Fort/Replicator/internal/infra/artifactfs"
+	"github.com/Work-Fort/Replicator/internal/infra/artifacts3"
 	"github.com/Work-Fort/Replicator/internal/infra/bambuprinter"
 	"github.com/Work-Fort/Replicator/internal/infra/db"
 	"github.com/Work-Fort/Replicator/internal/infra/elegooslicer"
@@ -144,6 +146,17 @@ func run(cmd *cobra.Command, _ []string) error {
 	if dsn == "" {
 		dsn = config.DefaultDSN()
 	}
+	if !db.IsPostgres(dsn) && strings.Contains(dsn, config.StatePath()) {
+		if err := config.InitStateDir(); err != nil {
+			return err
+		}
+	}
+	// With its state in PostgreSQL and its files in a bucket the daemon keeps nothing on
+	// this host, so the editor is not downloaded to it either.
+	editorDir := filepath.Join(config.StatePath(), "cad")
+	if db.IsPostgres(dsn) && artifacts.S3.Enabled() {
+		editorDir = ""
+	}
 
 	// Graceful shutdown on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -179,7 +192,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		SpoolDir:        filepath.Join(config.StatePath(), "spool"),
 		OIDC:            oidc,
 		CAD:             cad,
-		CADEditorDir:    filepath.Join(config.StatePath(), "cad"),
+		CADEditorDir:    editorDir,
 
 		Notifier:            notifiers.events,
 		MilestoneNotifier:   notifiers.milestones,
@@ -258,8 +271,8 @@ type ServerConfig struct {
 	// Lifetime configures the lifetime counter's milestones.
 	Lifetime config.LifetimeSettings
 
-	// Artifacts configures the stored files. Without a directory there are
-	// none, and no routes for them (tests).
+	// Artifacts configures the stored files. Without a directory and a bucket there
+	// are none, and no routes for them (tests).
 	Artifacts config.ArtifactSettings
 
 	// QueueClients are the callers that may use the print queues, which there
@@ -269,10 +282,11 @@ type ServerConfig struct {
 	// and the print queues.
 	Clients []config.Client
 	// Actuation lets the print queue move the live printer. Without it the
-	// daemon only reads from it.
+	// daemon only reads from it. A daemon that has no printer of its own, neither by
+	// Host nor in a printer list, only moves those of its bridges.
 	Actuation bool
-	// SpoolDir keeps a file on its way to the printer. Empty: the system's
-	// temporary directory.
+	// SpoolDir keeps a file on its way to the daemon's own printer. Empty: the
+	// system's temporary directory. Nothing else is kept there.
 	SpoolDir string
 
 	// OIDC is the issuer whose signed tokens are accepted, and what its callers
@@ -280,7 +294,8 @@ type ServerConfig struct {
 	OIDC config.OIDCSettings
 
 	// CAD is the live CAD designs. They need OIDC: everybody who uses them is known
-	// to Sharkfin, too. CADEditorDir keeps the editor where it is downloaded.
+	// to Sharkfin, too. CADEditorDir keeps the editor where it is downloaded. Empty: it
+	// is not, and there is only the one of CAD.Bundle.
 	CAD          config.CADSettings
 	CADEditorDir string
 
@@ -450,14 +465,47 @@ func resolvePrinter(ctx context.Context, store domain.PrinterIdentityStore, cfg 
 	return p.ID, nil
 }
 
-// openArtifacts opens the storage of the files and cleans up after an earlier
-// run. Without a directory in the configuration all it returns is nil.
-func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store domain.ArtifactStore, access *service.AccessControl, log *slog.Logger) (*service.ArtifactService, *artifactfs.Storage, error) {
-	if cfg.Dir == "" {
-		return nil, nil, nil
+// artifactStorage is where the files are. One that serves its links itself is an
+// http.Handler, too.
+type artifactStorage interface {
+	domain.ArtifactStoragePort
+	domain.ArtifactObjectReader
+}
+
+// openStorage opens the bucket or the directory of the configuration, or returns nil
+// where it has neither.
+func openStorage(ctx context.Context, cfg config.ArtifactSettings, store domain.ArtifactStore, log *slog.Logger) (artifactStorage, error) {
+	switch {
+	case cfg.S3.Enabled():
+		s, err := artifacts3.New(artifacts3.Config{
+			Endpoint: cfg.S3.Endpoint, PublicEndpoint: cfg.S3.PublicEndpoint, Bucket: cfg.S3.Bucket, Region: cfg.S3.Region, Prefix: cfg.S3.Prefix,
+			PathStyle: cfg.S3.PathStyle, AccessKeyID: cfg.S3.AccessKeyID.Reveal(), SecretAccessKey: cfg.S3.SecretAccessKey.Reveal(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		// The daemon starts without the storage, too.
+		cleanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := s.Clean(cleanCtx); err != nil {
+			log.Warn("removing the uploads an earlier run left failed", "error", err)
+		}
+		return s, nil
+	case cfg.Dir != "":
+		s, err := artifactfs.Open(artifactfs.Config{Dir: cfg.Dir, Records: store, Path: httpapi.ObjectsPath, BaseURL: cfg.URL})
+		if err != nil {
+			return nil, err // a nil *artifactfs.Storage beside it would not be nil
+		}
+		return s, nil
 	}
-	storage, err := artifactfs.Open(artifactfs.Config{Dir: cfg.Dir, Records: store, Path: httpapi.ObjectsPath, BaseURL: cfg.URL})
-	if err != nil {
+	return nil, nil
+}
+
+// openArtifacts opens the storage of the files and cleans up after an earlier
+// run. Without one in the configuration all it returns is nil.
+func openArtifacts(ctx context.Context, cfg config.ArtifactSettings, store domain.ArtifactStore, access *service.AccessControl, log *slog.Logger) (*service.ArtifactService, artifactStorage, error) {
+	storage, err := openStorage(ctx, cfg, store, log)
+	if storage == nil || err != nil {
 		return nil, nil, err
 	}
 	artifacts := service.NewArtifactService(service.ArtifactConfig{
@@ -489,7 +537,7 @@ func openCredentials(cfg ServerConfig, store domain.CredentialStore, access *ser
 // the printer is never ready, and an emergency stop is answered with 503. The
 // simulated printers never get one. The printers that users bridged are added with
 // them.
-func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver domain.QueueDriver, store domain.Store, access *service.AccessControl, printers *service.PrinterRegistry, artifacts *service.ArtifactService, objects *artifactfs.Storage, log *slog.Logger) (*service.QueueService, *service.BridgeService, error) {
+func openQueue(ctx context.Context, cfg ServerConfig, primary string, driver domain.QueueDriver, store domain.Store, access *service.AccessControl, printers *service.PrinterRegistry, artifacts *service.ArtifactService, objects artifactStorage, log *slog.Logger) (*service.QueueService, *service.BridgeService, error) {
 	queue := service.NewQueueService(service.QueueConfig{
 		Store: store, Auth: access, Artifacts: artifacts, Records: store, Objects: objects,
 		NewJobID: config.NewJobID, NewAttemptID: config.NewAttemptID, MaxAge: cfg.StatusMaxAge, Logger: log,
@@ -609,7 +657,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// gets no port to it.
 	artifacts, objects, err := openArtifacts(ctx, cfg.Artifacts, store, access, log)
 	if err != nil {
-		return fmt.Errorf("the stored files (artifact.dir, artifact.url): %w", err)
+		return fmt.Errorf("the stored files (artifact.dir, artifact.url, artifact.s3.*): %w", err)
 	}
 	// The live CAD designs have nothing to do with the printer either.
 	var cad *liveCAD
@@ -736,7 +784,13 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	credentials.AddDirect(primary, direct)
 	if artifacts != nil {
 		var driver domain.QueueDriver // a nil *printer.QueueDriver in it would not be nil
-		if cfg.Actuation {
+		// Without a printer of its own the daemon has nothing to move, and no file to keep
+		// on its way there: a bridge fetches the files itself.
+		own := cfg.Host != "" || cfg.PrinterList != "" || bambuPrinter != nil || list.Exists()
+		if cfg.Actuation && !own {
+			log.Info("actuation.enable is set, and the daemon has no printer of its own: only bridged printers can be moved. After one is configured, start the daemon again")
+		}
+		if cfg.Actuation && own {
 			spool := localfs.Spool{Dir: cfg.SpoolDir}
 			if err := spool.Clean(); err != nil {
 				log.Warn("removing the uploads an earlier run left failed", "error", err)
@@ -841,10 +895,7 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// where the filament of a print went.
 	statsCfg := service.StatsConfig{
 		Store: store, Lifetime: store, Credentials: store, Auth: access, Printers: printers, Records: store,
-		Profiler: elegooslicer.FilamentProfiler{}, Interval: cfg.FilamentInterval, Logger: log,
-	}
-	if objects != nil {
-		statsCfg.Objects = objects // a nil *artifactfs.Storage in it would not be nil
+		Objects: objects, Profiler: elegooslicer.FilamentProfiler{}, Interval: cfg.FilamentInterval, Logger: log,
 	}
 	stats := service.NewStatsService(statsCfg)
 	if bambuPrinter == nil {
@@ -955,8 +1006,8 @@ func RunServer(ctx context.Context, cfg ServerConfig) error {
 	// loopback listener only answers requests that were meant for loopback,
 	// and a wider one is for a private network whose hosts are all trusted.
 	handler := httpapi.WithAccess(access, mux)
-	if objects != nil {
-		handler = httpapi.WithObjects(objects, handler)
+	if files, ok := objects.(http.Handler); ok {
+		handler = httpapi.WithObjects(files, handler)
 	}
 	// The UI's own files are open, and come before the check of the caller.
 	handler = ui.Serve(handler)

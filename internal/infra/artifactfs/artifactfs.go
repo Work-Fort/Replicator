@@ -1,7 +1,6 @@
 // Package artifactfs keeps the artifacts' files in a directory of this host,
 // and serves them itself through links it signs. It implements
-// domain.ArtifactStoragePort; a storage with links of its own, such as an S3
-// bucket, would be another adapter of the same port.
+// domain.ArtifactStoragePort. Package artifacts3 does for a bucket.
 //
 // The directory holds:
 //

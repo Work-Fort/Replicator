@@ -79,21 +79,19 @@ func TestVersion(t *testing.T) {
 	})
 }
 
-// TestStateDirectories: a command that does something creates its
-// configuration and state directories, for the owner only.
-func TestStateDirectories(t *testing.T) {
+// TestStateDirectory: the daemon creates its state directory for the files it keeps
+// there, for the owner only, and no configuration directory.
+func TestStateDirectory(t *testing.T) {
 	t.Parallel()
 	sb := newSandbox(t)
 	d := startDaemon(t, sb)
-	for _, dir := range []string{sb.configDir(), sb.env["XDG_STATE_HOME"] + "/replicator"} {
-		fi, err := os.Stat(dir)
-		if err != nil {
-			t.Errorf("the daemon did not create %s: %v", dir, err)
-			continue
-		}
-		if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
-			t.Errorf("%s: mode %v, want a directory with mode 0700", dir, fi.Mode())
-		}
+	if fi, err := os.Stat(sb.env["XDG_STATE_HOME"] + "/replicator"); err != nil {
+		t.Errorf("the daemon did not create its state directory: %v", err)
+	} else if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("mode %v, want a directory with mode 0700", fi.Mode())
+	}
+	if _, err := os.Stat(sb.configDir()); !os.IsNotExist(err) {
+		t.Errorf("the daemon created %s (stat: %v)", sb.configDir(), err)
 	}
 	d.stopClean()
 }

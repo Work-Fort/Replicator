@@ -343,41 +343,22 @@ func TestRunError(t *testing.T) {
 	}
 }
 
-// Every command creates the config and state directories, for the owner
-// only; version does not.
-func TestRunCreatesDirs(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"wait", []string{"wait", "--layer", "4", "--url", "{url}"}, true},
-		{"status", []string{"status", "--url", "{url}"}, true},
-		{"version", []string{"version"}, false},
-		{"--version", []string{"--version"}, false},
+// No command creates the config and state directories. The daemon does where it keeps
+// its database there, which the end-to-end tests check.
+func TestRunCreatesNoDirs(t *testing.T) {
+	for name, args := range map[string][]string{
+		"wait": {"wait", "--layer", "4", "--url", "{url}"}, "status": {"status", "--url", "{url}"}, "version": {"version"}, "--version": {"--version"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			configHome, stateHome := isolate(t)
 			url := unusedURL(t)
-			args := slices.Clone(tc.args)
 			for i := range args {
 				args[i] = strings.ReplaceAll(args[i], "{url}", url)
 			}
 			runCLI(args...)
 			for _, d := range []string{filepath.Join(configHome, "replicator"), filepath.Join(stateHome, "replicator")} {
-				fi, err := os.Stat(d)
-				if !tc.want {
-					if err == nil {
-						t.Errorf("%s was created", d)
-					}
-					continue
-				}
-				if err != nil {
-					t.Errorf("%s was not created: %v", d, err)
-					continue
-				}
-				if fi.Mode().Perm() != 0o700 {
-					t.Errorf("%s has mode %v, want 0700", d, fi.Mode().Perm())
+				if _, err := os.Stat(d); !os.IsNotExist(err) {
+					t.Errorf("%s was created: %v", d, err)
 				}
 			}
 		})

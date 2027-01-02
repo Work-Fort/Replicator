@@ -19,17 +19,14 @@ import (
 // Version is set from main.go, which receives it via -ldflags.
 var Version = "dev"
 
-// NewRootCmd creates the root cobra command with PersistentPreRunE that
-// initialises the XDG directories and loads the configuration.
+// NewRootCmd creates the root cobra command with PersistentPreRunE that loads the
+// configuration. It creates no directory: what keeps a file makes the place for it.
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "replicator",
 		Short:   "Elegoo Centauri Carbon 2: daemon and admin commands",
 		Version: Version,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if err := config.InitDirs(); err != nil {
-				return err
-			}
 			return config.Load()
 		},
 		// Silence Cobra's built-in error/usage printing so we control

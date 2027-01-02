@@ -17,13 +17,15 @@ import (
 func PrinterID() string { return K.String(KeyPrinterID) }
 
 // StatePrinterID is the ID an earlier version kept in the state directory, ""
-// if there is no such file. The daemon takes it over into its database once;
-// the file is only read.
+// if there is no such file, or none can be there because the directory is closed to
+// the daemon. The daemon takes it over into its database once; the file is only read.
 func StatePrinterID() (string, error) {
-	b, err := os.ReadFile(filepath.Join(StatePath(), "printer-id"))
-	if errors.Is(err, fs.ErrNotExist) {
+	path := filepath.Join(StatePath(), "printer-id")
+	// A file that is there and cannot be read is a failure: it may hold the ID.
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return "", nil
 	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read the printer ID (or set printer.id): %w", err)
 	}

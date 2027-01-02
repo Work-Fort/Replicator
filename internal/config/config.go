@@ -148,7 +148,7 @@ const (
 	// "subject", "printers" and "permissions". In the environment it is JSON.
 	KeyOIDCGrants = "auth.oidc.grants"
 	// KeyArtifactDir is the directory of the stored files. Empty: "artifacts"
-	// in the state directory.
+	// in the state directory. It is not used with KeyArtifactS3Bucket.
 	KeyArtifactDir = "artifact.dir"
 	// KeyArtifactURL is the address clients reach the daemon's listener at,
 	// for the download links. Empty: the host of the request.
@@ -163,6 +163,22 @@ const (
 	KeyTimelapseMaxSize = "artifact.timelapse.max.size"
 	KeySnapshotMaxAge   = "artifact.snapshot.max.age"
 	KeySnapshotMaxSize  = "artifact.snapshot.max.size"
+	// KeyArtifactS3Bucket is the bucket of an S3-compatible storage that the stored
+	// files are kept in. Empty: they are in KeyArtifactDir. The storage is at
+	// KeyArtifactS3Endpoint, and in the download links at KeyArtifactS3PublicEndpoint
+	// (empty: the same). KeyArtifactS3Prefix is what the objects' names begin with, and
+	// with KeyArtifactS3PathStyle the bucket is in the path of an address and not in
+	// its host name.
+	KeyArtifactS3Bucket         = "artifact.s3.bucket"
+	KeyArtifactS3Endpoint       = "artifact.s3.endpoint"
+	KeyArtifactS3PublicEndpoint = "artifact.s3.public_endpoint"
+	KeyArtifactS3Region         = "artifact.s3.region"
+	KeyArtifactS3Prefix         = "artifact.s3.prefix"
+	KeyArtifactS3PathStyle      = "artifact.s3.path_style"
+	// KeyArtifactS3AccessKeyID and KeyArtifactS3SecretAccessKey are the keys of the
+	// storage. Secrets.
+	KeyArtifactS3AccessKeyID     = "artifact.s3.access_key_id"
+	KeyArtifactS3SecretAccessKey = "artifact.s3.secret_access_key"
 	// KeySharkfinURL is the base URL of the Sharkfin server the notifications
 	// go to, and KeySharkfinChannel the channel. Neither set: none are sent.
 	KeySharkfinURL     = "sharkfin.url"
@@ -210,7 +226,8 @@ const (
 	KeyCADPreviewHost  = "cad.preview.host"
 	KeyCADPreviewPorts = "cad.preview.ports"
 	// KeyCADBundle is the path of the editor's release archive. Empty: it is
-	// downloaded to the state directory.
+	// downloaded to the state directory, unless the daemon keeps nothing on this host
+	// (PostgreSQL and KeyArtifactS3Bucket): then there is no editor.
 	KeyCADBundle = "cad.bundle"
 	// The PEM files for Pylon and Sharkfin. Empty: those of sharkfin.*.
 	KeyCADCACert     = "cad.ca_cert"
@@ -248,7 +265,7 @@ const (
 
 // secretKeys are the keys that hold a secret. A file that sets one must not
 // be readable by anyone but its owner.
-var secretKeys = []string{KeyAccessCode, KeySealingKey, KeyOperatorToken, KeyStatusReaders, KeyArtifactClients, KeyQueueClients, KeyClients, KeySharkfinToken, KeyToken}
+var secretKeys = []string{KeyAccessCode, KeySealingKey, KeyOperatorToken, KeyStatusReaders, KeyArtifactClients, KeyArtifactS3AccessKeyID, KeyArtifactS3SecretAccessKey, KeyQueueClients, KeyClients, KeySharkfinToken, KeyToken}
 
 // legacyEnv maps the environment variables that do not carry the REPLICATOR_ prefix
 // to their keys. They keep working beside the prefixed ones (REPLICATOR_SLICER),
@@ -264,7 +281,8 @@ var legacyEnv = map[string]string{
 // underscoreKeys are the keys with a "_" of their own, which the name of an
 // environment variable does not tell from a ".".
 var underscoreKeys = []string{KeySharkfinCACert, KeySharkfinClientCert, KeySharkfinClientKey, KeySharkfinScopeURL, KeyOIDCJWKSURL, KeySealingKey, KeyCADCACert, KeyCADClientCert, KeyCADClientKey,
-	KeyCADSharkfinMTLSURL, KeyCADMTLSCACert, KeyCADMTLSAgentSuffix}
+	KeyCADSharkfinMTLSURL, KeyCADMTLSCACert, KeyCADMTLSAgentSuffix,
+	KeyArtifactS3PublicEndpoint, KeyArtifactS3PathStyle, KeyArtifactS3AccessKeyID, KeyArtifactS3SecretAccessKey}
 
 // envKey is the key of a REPLICATOR_* variable, given without the prefix.
 func envKey(name string) string {
@@ -497,14 +515,12 @@ func Lifetime() (LifetimeSettings, error) {
 	return out, nil
 }
 
-// InitDirs creates the XDG config and state directories if they do not
-// exist. They are the owner's only: the config directory holds the secrets
-// file.
-func InitDirs() error {
-	for _, d := range []string{configHome(), StatePath()} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return fmt.Errorf("create directory %s: %w", d, err)
-		}
+// InitStateDir creates the XDG state directory, the owner's only, if it does not exist.
+// Only what keeps a file there calls it: a daemon whose state is all elsewhere runs
+// where nothing can be written.
+func InitStateDir() error {
+	if err := os.MkdirAll(StatePath(), 0o700); err != nil {
+		return fmt.Errorf("create directory %s: %w", StatePath(), err)
 	}
 	return nil
 }

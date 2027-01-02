@@ -26,8 +26,10 @@ type ArtifactClient struct {
 
 // ArtifactSettings is the configuration of the stored files.
 type ArtifactSettings struct {
-	// Dir is where they are.
+	// Dir is where they are, "" with S3.
 	Dir string
+	// S3 is the bucket they are in, if there is one.
+	S3 S3Settings
 	// URL is the listener's address for download links, "" for the host of the
 	// request.
 	URL string
@@ -40,6 +42,56 @@ type ArtifactSettings struct {
 	Clients []ArtifactClient
 }
 
+// DefaultS3Region is the region where none is configured. The storages that have no
+// regions take it, too.
+const DefaultS3Region = "us-east-1"
+
+// S3Settings is a bucket of an S3-compatible storage.
+type S3Settings struct {
+	Endpoint, PublicEndpoint     string
+	Bucket, Region, Prefix       string
+	PathStyle                    bool
+	AccessKeyID, SecretAccessKey Secret
+}
+
+// Enabled reports whether there is a bucket.
+func (s S3Settings) Enabled() bool { return s.Bucket != "" }
+
+// s3Settings reads the configuration of the bucket.
+func s3Settings() (S3Settings, error) {
+	out := S3Settings{
+		Endpoint: strings.TrimRight(K.String(KeyArtifactS3Endpoint), "/"), PublicEndpoint: strings.TrimRight(K.String(KeyArtifactS3PublicEndpoint), "/"),
+		Bucket: K.String(KeyArtifactS3Bucket), Region: K.String(KeyArtifactS3Region), Prefix: K.String(KeyArtifactS3Prefix), PathStyle: true,
+		AccessKeyID: NewSecret(K.String(KeyArtifactS3AccessKeyID)), SecretAccessKey: NewSecret(K.String(KeyArtifactS3SecretAccessKey)),
+	}
+	if !out.Enabled() {
+		// Without this the files would go to the disk, and nobody would know.
+		for _, key := range []string{KeyArtifactS3Endpoint, KeyArtifactS3PublicEndpoint, KeyArtifactS3Region, KeyArtifactS3Prefix, KeyArtifactS3PathStyle, KeyArtifactS3AccessKeyID, KeyArtifactS3SecretAccessKey} {
+			if K.String(key) != "" {
+				return S3Settings{}, fmt.Errorf("%s is not set, but %s is", KeyArtifactS3Bucket, key)
+			}
+		}
+		return S3Settings{}, nil
+	}
+	for key, set := range map[string]bool{
+		KeyArtifactS3Endpoint: out.Endpoint != "", KeyArtifactS3AccessKeyID: out.AccessKeyID.Set(), KeyArtifactS3SecretAccessKey: out.SecretAccessKey.Set(),
+	} {
+		if !set {
+			return out, fmt.Errorf("%s is set, but %s is not", KeyArtifactS3Bucket, key)
+		}
+	}
+	if out.Region == "" {
+		out.Region = DefaultS3Region
+	}
+	if v := strings.TrimSpace(K.String(KeyArtifactS3PathStyle)); v != "" {
+		var err error
+		if out.PathStyle, err = strconv.ParseBool(v); err != nil {
+			return out, fmt.Errorf("%s: %q is not true or false", KeyArtifactS3PathStyle, v)
+		}
+	}
+	return out, nil
+}
+
 // Artifacts reads the configuration of the stored files, with its defaults.
 // It fails on a value that makes no sense, naming the key.
 func Artifacts() (ArtifactSettings, error) {
@@ -47,10 +99,15 @@ func Artifacts() (ArtifactSettings, error) {
 		Dir: K.String(KeyArtifactDir), URL: strings.TrimRight(K.String(KeyArtifactURL), "/"),
 		Limits: map[domain.ArtifactKind]domain.ArtifactLimit{},
 	}
-	if out.Dir == "" {
+	var err error
+	if out.S3, err = s3Settings(); err != nil {
+		return out, err
+	}
+	if out.S3.Enabled() {
+		out.Dir = ""
+	} else if out.Dir == "" {
 		out.Dir = filepath.Join(StatePath(), "artifacts")
 	}
-	var err error
 	// whole reads a whole number from least up, in units of unit.
 	whole := func(key string, def, least, unit int64) int64 {
 		if err != nil || !K.Exists(key) {
