@@ -45,6 +45,7 @@ linters:
             - "**/internal/infra/httpapi/**"
             - "**/internal/infra/localfs/**"
             - "**/internal/infra/artifactfs/**"
+            - "**/internal/infra/artifacts3/**"
             - "**/internal/infra/sqlite/**"
             - "**/internal/infra/postgres/**"
             - "**/internal/infra/sharkfin/**"

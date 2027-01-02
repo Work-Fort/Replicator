@@ -127,7 +127,8 @@ func cadHTTPClient(cfg config.CADSettings, withCert bool) (*http.Client, error) 
 	}, nil
 }
 
-// cadEditor serves the upstream build of the editor, and 503 until it is there.
+// cadEditor serves the upstream build of the editor, and 503 until it is there. Without
+// a dir it is never downloaded.
 type cadEditor struct {
 	dir    string
 	log    *slog.Logger
@@ -148,6 +149,10 @@ func (e *cadEditor) open(file string) error {
 
 // run downloads the build if none was configured, until it is there or ctx ends.
 func (e *cadEditor) run(ctx context.Context) {
+	if e.bundle.Load() == nil && e.dir == "" {
+		e.log.Error("the live CAD designs have no editor: this daemon keeps nothing on its host, so cad.bundle has to name the editor's release archive")
+		return
+	}
 	for e.bundle.Load() == nil {
 		file, err := cadpage.FetchBundle(ctx, e.dir)
 		if err == nil {
@@ -178,7 +183,9 @@ func (e *cadEditor) close() {
 func (e *cadEditor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b := e.bundle.Load()
 	if b == nil {
-		w.Header().Set("Retry-After", "3")
+		if e.dir != "" {
+			w.Header().Set("Retry-After", "3")
+		}
 		http.Error(w, "the editor is not loaded yet", http.StatusServiceUnavailable)
 		return
 	}

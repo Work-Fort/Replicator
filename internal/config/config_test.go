@@ -406,33 +406,32 @@ func TestLoadUnparsableFile(t *testing.T) {
 	}
 }
 
-func TestInitDirs(t *testing.T) {
+func TestInitStateDir(t *testing.T) {
 	dir := isolate(t)
-	if err := InitDirs(); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []string{dir, StatePath()} {
-		fi, err := os.Stat(d)
-		if err != nil {
+	for range 2 { // again, on an existing directory
+		if err := InitStateDir(); err != nil {
 			t.Fatal(err)
 		}
-		if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
-			t.Errorf("%s: mode %v, want a directory with 0700", d, fi.Mode())
-		}
 	}
-	// Again, on existing directories.
-	if err := InitDirs(); err != nil {
-		t.Errorf("second InitDirs: %v", err)
+	fi, err := os.Stat(StatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("mode %v, want a directory with 0700", fi.Mode())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the config directory was made, too: %v", err)
 	}
 }
 
-func TestInitDirsFails(t *testing.T) {
+func TestInitStateDirFails(t *testing.T) {
 	isolate(t)
-	// A file where the config directory's parent should be.
+	// A file where the state directory's parent should be.
 	blocker := filepath.Join(t.TempDir(), "file")
 	writeFile(t, blocker, "", 0o600)
-	t.Setenv("XDG_CONFIG_HOME", blocker)
-	err := InitDirs()
+	t.Setenv("XDG_STATE_HOME", blocker)
+	err := InitStateDir()
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(blocker, "replicator")) {
 		t.Errorf("err %v, want one naming the directory", err)
 	}

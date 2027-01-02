@@ -129,8 +129,15 @@ So the environment beats the files, and both beat a flag.
 | `auth.oidc.jwks_url` | `REPLICATOR_AUTH_OIDC_JWKS_URL` | none | from `<issuer>/.well-known/openid-configuration` | Daemon. Where the issuer's keys are. |
 | `auth.oidc.audience` | `REPLICATOR_AUTH_OIDC_AUDIENCE` | none | any | Daemon. The `aud` a token must have. Set it where the issuer makes tokens for other services too. |
 | `auth.oidc.grants` | `REPLICATOR_AUTH_OIDC_GRANTS` (JSON) | none | none | Daemon. What the callers of the issuer may do: a list of `subject`, `printers` and `permissions`. |
-| `artifact.dir` | `REPLICATOR_ARTIFACT_DIR` | none | `$XDG_STATE_HOME/replicator/artifacts` | Daemon. The directory of the stored files. One daemon uses it at a time. |
-| `artifact.url` | `REPLICATOR_ARTIFACT_URL` | none | `http://` and the host the link was asked for at | Daemon. The address clients reach the daemon's listener at, for the download links: `http://` or `https://` and a host, without a path. Set it where requests for links come through a gateway or a TLS proxy. |
+| `artifact.dir` | `REPLICATOR_ARTIFACT_DIR` | none | `$XDG_STATE_HOME/replicator/artifacts` | Daemon. The directory of the stored files. One daemon uses it at a time. Not used with `artifact.s3.bucket`. |
+| `artifact.s3.bucket` | `REPLICATOR_ARTIFACT_S3_BUCKET` | none | none | Daemon. Keeps the stored files in this bucket of an S3-compatible storage (Amazon S3, Cloudflare R2, MinIO) and not in a directory (see "Stored files in a bucket"). |
+| `artifact.s3.endpoint` | `REPLICATOR_ARTIFACT_S3_ENDPOINT` | none | none | Daemon. The address of the storage: `https://` or `http://` and a host, without the bucket. Needed with a bucket. |
+| `artifact.s3.public_endpoint` | `REPLICATOR_ARTIFACT_S3_PUBLIC_ENDPOINT` | none | `artifact.s3.endpoint` | Daemon. The address of the storage in the download links, where clients reach it at another one than the daemon. |
+| `artifact.s3.region` | `REPLICATOR_ARTIFACT_S3_REGION` | none | `us-east-1` | Daemon. The region of the bucket. R2 takes `auto`, too. |
+| `artifact.s3.prefix` | `REPLICATOR_ARTIFACT_S3_PREFIX` | none | none | Daemon. What the names of the objects begin with, such as `replicator/fort-1`. Daemons with databases of their own need different ones in the same bucket. |
+| `artifact.s3.path_style` | `REPLICATOR_ARTIFACT_S3_PATH_STYLE` | none | `true` | Daemon. Whether the bucket is in the path of an address (`https://s3.example/bucket/`) or, with `false`, in its host name. |
+| `artifact.s3.access_key_id`, `artifact.s3.secret_access_key` | `REPLICATOR_ARTIFACT_S3_ACCESS_KEY_ID`, `..._SECRET_ACCESS_KEY` | none | none | Daemon. The keys of the storage. Needed with a bucket. Secrets. |
+| `artifact.url` | `REPLICATOR_ARTIFACT_URL` | none | `http://` and the host the link was asked for at | Daemon. The address clients reach the daemon's listener at, for the download links: `http://` or `https://` and a host, without a path. Set it where requests for links come through a gateway or a TLS proxy. Not used with `artifact.s3.bucket`. |
 | `artifact.link.ttl` | `REPLICATOR_ARTIFACT_LINK_TTL` | none | `300` | Daemon. Seconds a download link works. |
 | `artifact.max.size` | `REPLICATOR_ARTIFACT_MAX_SIZE` | none | `1024` | Daemon. The largest file that is stored, in MiB. `0`: any. |
 | `artifact.timelapse.max.age`, `artifact.snapshot.max.age` | `REPLICATOR_ARTIFACT_TIMELAPSE_MAX_AGE`, `..._SNAPSHOT_MAX_AGE` | none | `0` | Daemon. Days a stored timelapse or snapshot is kept. `0`: until it is deleted. |
@@ -168,7 +175,7 @@ So the environment beats the files, and both beat a flag.
 | `cad.preview.bind` | `REPLICATOR_CAD_PREVIEW_BIND` | none | `127.0.0.1` | Daemon. The IP address that the designs' own listeners are bound to. They have no authentication: only Pylon may reach them. |
 | `cad.preview.host` | `REPLICATOR_CAD_PREVIEW_HOST` | none | `cad.preview.bind` | Daemon. The address that Pylon reaches those listeners at. |
 | `cad.preview.ports` | `REPLICATOR_CAD_PREVIEW_PORTS` | none | any free port | Daemon. Their ports, such as `4300-4399`: one for each live design. |
-| `cad.bundle` | `REPLICATOR_CAD_BUNDLE` | none | downloaded to `$XDG_STATE_HOME/replicator/cad` | Daemon. The path of the SolidCraft web editor's release archive. Its checksum has to be that of the version the daemon is built for. |
+| `cad.bundle` | `REPLICATOR_CAD_BUNDLE` | none | downloaded to `$XDG_STATE_HOME/replicator/cad` | Daemon. The path of the SolidCraft web editor's release archive. Its checksum has to be that of the version the daemon is built for. With PostgreSQL and `artifact.s3.bucket` it is not downloaded, and without this key there is no editor (see "A daemon that writes nothing to its host"). |
 | `cad.ca_cert`, `cad.client_cert`, `cad.client_key` | `REPLICATOR_CAD_CA_CERT`, `..._CLIENT_CERT`, `..._CLIENT_KEY` | `--ca-cert`, `--client-cert`, `--client-key` (`cad`) | those of `sharkfin.*` | PEM files: an authority to trust beside the system's, and a client certificate. For the daemon, the one that Pylon and Sharkfin know it by; for `replicator cad`, the agent's own, for an `https` daemon that asks for one. |
 | `jam.fallback.exceptions` | `REPLICATOR_JAM_FALLBACK_EXCEPTIONS` | none | `1263` | Daemon. The exception codes the jam fallback is about; only shown in the report (a YAML list, or comma-separated in the environment). 1263 is "Toolhead extrusion failed". |
 
@@ -616,6 +623,55 @@ curl -X POST http://127.0.0.1:3266/v1/artifacts/art_.../download-link
   10 minutes. Models and G-code are never deleted by the daemon.
 - **Backup**: the directory and the database belong together. `link.key` in it
   signs the links; without it a new one is made, and older links stop working.
+
+#### Stored files in a bucket
+
+With `artifact.s3.bucket` the files are in a bucket of an S3-compatible storage. Nothing
+of them is written to the daemon's host: an upload goes on to the bucket in parts of
+8 MiB, of which two are in memory at a time.
+
+```yaml
+# secrets.yaml of the daemon (mode 600)
+artifact:
+  s3:
+    endpoint: https://s3.example.com
+    bucket: fort-files
+    prefix: replicator
+    access_key_id: <key ID>
+    secret_access_key: <secret key>
+```
+
+The same holds for these files as for those in a directory, except:
+
+- **Links** are the storage's own signed URLs, which are secrets, too. A download does not
+  pass through the daemon, and `artifact.url` is not used. A link works for 7 days at most,
+  and no longer once the daemon's access key is revoked.
+- **Links in a browser**: the bucket needs a CORS rule that allows `GET` from Scope's
+  origin. Without it the 3D preview cannot read the files.
+- **Bridges** fetch files from `artifact.s3.public_endpoint`, so users have to reach it.
+- **Permissions**: the keys have to allow reading, writing, deleting and listing the
+  objects of the bucket. The bucket has to stay private.
+- **Unfinished uploads**: an upload is below `staging/` until it is complete. The daemon
+  removes what is older than a day there when it starts. What was cut off between two parts
+  is not listed there: give the bucket a lifecycle rule that aborts incomplete multipart
+  uploads (R2 has one by default).
+- Files are not moved from a directory to a bucket, or back. The database keeps the
+  records of the files it had, so move the objects (`models/`, `gcode/`, `timelapses/`,
+  `snapshots/`, with the same names) before the daemon starts with the other storage.
+
+#### A daemon that writes nothing to its host
+
+With a PostgreSQL DSN in `db` and with `artifact.s3.bucket`, the daemon writes no file and
+makes no directory, so it runs with a read-only file system. That takes:
+
+- no printer of its own: without `host` and without a printer list, it only has those
+  that users bridge. With `actuation.enable`, a file on its way to a printer of its own is
+  kept in `$XDG_STATE_HOME/replicator/spool`, or in the temporary directory for a Bambu Lab
+  printer.
+- `cad.bundle`, for the live CAD designs: the editor is not downloaded. Without it the
+  daemon logs an error, and the designs cannot be shown and take no steps.
+
+### Who may use the stored files
 
 A caller that is not the operator gets what its entry says:
 
@@ -1498,6 +1554,8 @@ internal/
     db/               picks the store by the DSN
     storetest/        the store's contract, run against both
     artifactfs/       the stored files in a directory, and the signed links to them
+    artifacts3/       the stored files in a bucket of an S3-compatible storage
+                      (+ s3test, an in-memory storage for tests)
     oidcauth/         the signed tokens of an OpenID Connect issuer, and who of them is a person
     sharkfin/         the notifications, as messages in a Sharkfin channel
     localfs/          local files: the directory videos are saved in; the upload spool (not wired)
@@ -1530,13 +1588,13 @@ tests/e2e/            end-to-end tests of the built binary (a module of its own)
 | `LocalFiles`, `Spooler` | a local file's size; an upload kept on disk on its way | `localfs.Files`, `localfs.Spool`; not wired |
 | `SaveDir` | a directory downloads are saved in | `localfs.SaveDir` |
 | `QueueStore` | the print queues, the confirmations and their audit log | `sqlite.Store`, `postgres.Store` |
-| `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage` |
+| `ArtifactObjectReader` | the bytes of a stored file, for the printer | `artifactfs.Storage`, `artifacts3.Storage` |
 | `QueueDriver` | uploads a file, starts, pauses, resumes, cancels and stops | `printer.QueueDriver` and `bambuprinter.Printer`, with `actuation.enable` only; `fakeprinter.Machine` in tests |
 | `ArtifactUploader`, `ConnectionObserver` | a `QueueDriver` whose printer side fetches files itself; one that is told its connection's stored generation | `service.BridgeService`'s printers |
 | `CredentialStore`, `PrinterConfigureAuthorizer` | the encrypted access codes; who may change one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
 | `CredentialSealer`, `CredentialProber` | encrypts an access code; tries one on the printer | `sealbox.Box`; `printer.Prober`, `bambuprinter.Prober` |
 | `BridgeStore`, `BridgeAuthorizer` | the bridged printers and whose they are; who may bridge one | `sqlite.Store`, `postgres.Store`; `service.AccessControl` |
-| `ArtifactStoragePort` | the bytes of the stored files, and signed links to them; an S3 bucket would be another adapter | `artifactfs.Storage` |
+| `ArtifactStoragePort` | the bytes of the stored files, and signed links to them | `artifactfs.Storage`, `artifacts3.Storage` |
 | `ArtifactStore` | the stored files' records | `sqlite.Store`, `postgres.Store` |
 | `ArtifactAuthorizer`, `StorageUsageAuthorizer` | what a caller may do with the stored files, and learn of the storage | `service.AccessControl` |
 | `Notifier` | deliver one notification | `sharkfin.Notifier` |
@@ -1613,6 +1671,11 @@ sent against the list of the reading ones. What `actuation.enable` allows is in
 `cmd/daemon/actuation_test.go`: a print from the confirmation to its end, and the
 fence of one that ends without a word. The bridge is tested there with a fake of
 Scope Desktop (`cmd/daemon/bridge_test.go`).
+
+That a daemon with PostgreSQL and a bucket writes nothing to its host is tested in
+`cmd/daemon/cloud_zero_disk_test.go` (`TestCloudModeZeroHostDisk`), where the home,
+state, configuration, temporary and working directories are read-only. Without
+`REPLICATOR_TEST_POSTGRES_DSN` its database is in memory.
 
 The end-to-end tests in [`tests/e2e`](tests/e2e) are a module of their own,
 so that `go test ./...` stays quick. They build `replicator` with the race detector

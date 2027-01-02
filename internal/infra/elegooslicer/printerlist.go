@@ -70,6 +70,19 @@ func (l *PrinterList) read() (map[string]domain.SlicerPrinter, string, error) {
 	return list, path, nil
 }
 
+// Exists reports whether there is a list on this host.
+func (l *PrinterList) Exists() bool {
+	path := l.path
+	if path == "" {
+		var err error
+		if path, err = DefaultPrinterList(); err != nil {
+			return false
+		}
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 // Lookup returns the entry for host. Its access code may be empty.
 func (l *PrinterList) Lookup(_ context.Context, host string) (*domain.SlicerPrinter, error) {
 	list, path, err := l.read()

@@ -36,7 +36,11 @@ const (
 
 // FetchBundle returns the path of the upstream release archive in dir, and
 // downloads it first if it isn't there. Either way its checksum is verified.
+// Without a dir there is no place for it, and it fails.
 func FetchBundle(ctx context.Context, dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("there is no directory to download the editor to")
+	}
 	return fetch(ctx, bundleURL, bundleSHA256, bundleSize, filepath.Join(dir, bundleFile))
 }
 

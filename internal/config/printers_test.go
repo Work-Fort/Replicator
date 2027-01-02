@@ -16,7 +16,7 @@ func TestPrinterID(t *testing.T) {
 	if err := Load(); err != nil {
 		t.Fatal(err)
 	}
-	if err := InitDirs(); err != nil {
+	if err := InitStateDir(); err != nil {
 		t.Fatal(err)
 	}
 	if id := PrinterID(); id != "" {
@@ -45,6 +45,19 @@ func TestPrinterID(t *testing.T) {
 	}
 	if id, err := StatePrinterID(); err == nil {
 		t.Errorf("StatePrinterID of a directory: %q, want an error", id)
+	}
+	// In a directory that is closed to the daemon there is none of its files.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(state, 0); err != nil {
+			t.Fatal(err)
+		}
+		id, err := StatePrinterID()
+		if cerr := os.Chmod(state, 0o700); cerr != nil {
+			t.Fatal(cerr)
+		}
+		if err != nil || id != "" {
+			t.Errorf("StatePrinterID in a closed directory: %q, %v", id, err)
+		}
 	}
 	if id := NewPrinterID(); !strings.HasPrefix(id, "prt_") || len(id) != len("prt_")+36 {
 		t.Errorf("new printer ID %q", id)
