@@ -5,7 +5,6 @@ import type { Artifact } from '@workfort/proto';
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import type { Client } from './client';
 import { copy } from './copy';
-import { fit, type Camera } from './fit';
 import { failure, modelViewer, previewOf, type Outcome } from './preview';
 
 /** How many 3D views may draw thumbnails at once, of the about 16 that a browser has. */
@@ -80,8 +79,7 @@ class NotShown extends Error {
 async function draw(client: Client, file: Artifact, place: HTMLElement, signal: AbortSignal): Promise<Blob> {
   const shape = previewOf(file);
   if (shape?.as !== 'model') throw new Error('not a model');
-  let view: (HTMLElement & { camera?: Camera | null; toBlob?: (options: object) => Promise<Blob> }) | undefined;
-  let size: Camera['up'] | undefined;
+  let view: (HTMLElement & { toBlob?: (options: object) => Promise<Blob> }) | undefined;
   try {
     let settle!: (how: Outcome) => void;
     const drawn = new Promise<void>((resolve, reject) => {
@@ -94,12 +92,8 @@ async function draw(client: Client, file: Artifact, place: HTMLElement, signal: 
     view = await modelViewer(client, file, shape.format, signal, settle);
     signal.throwIfAborted();
     view.setAttribute('hide-dimensions', '');
-    view.addEventListener('void-load', (e) => {
-      size = (e as CustomEvent<{ size?: Camera['up'] } | null>).detail?.size;
-    });
     place.append(view);
     await drawn;
-    if (size && view.camera) view.camera = fit(view.camera, size, SHAPE);
     return await view.toBlob!({ ...PICTURE, background: 'transparent' });
   } finally {
     view?.remove();

@@ -1,7 +1,8 @@
 // The print time of the last 30 days, in Voidable's bar chart. The chart only
-// knows numbers, so the date and the exact time of a bar are said here.
+// knows numbers, so the date and the exact time of a bar are said here. Dates that
+// don't fit beside each other are slanted by the chart.
 import type { DailyPrintTime } from '@workfort/proto';
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { copy } from './copy';
 import { exactTime } from './format';
 
@@ -35,16 +36,8 @@ function today(): string {
 
 const named = (date: string, options: Intl.DateTimeFormatOptions) => utc(date).toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
 
-/** Which of `count` bars is at `x`, from where the bars that are drawn are. A bar of no height may have no place of its own. */
-export function barAt(x: number, bars: { index: number; x: number }[], count: number): number | undefined {
-  const first = bars[0];
-  const last = bars.at(-1);
-  if (!first || !last) return undefined;
-  if (first.index === last.index) return Math.abs(x - first.x) < 24 ? first.index : undefined;
-  const pitch = (last.x - first.x) / (last.index - first.index);
-  const index = Math.round(first.index + (x - first.x) / pitch);
-  return index >= 0 && index < count ? index : undefined;
-}
+/** The language that the dates are written in. The chart needs it to tell a date from a name, as it slants only dates. */
+const language = () => new Intl.DateTimeFormat().resolvedOptions().locale;
 
 export function PrintTimeChart(props: { days: DailyPrintTime[] }) {
   const days = () => lastDays(props.days, today());
@@ -67,32 +60,31 @@ export function PrintTimeChart(props: { days: DailyPrintTime[] }) {
       });
     },
   );
-  const point = (e: PointerEvent) => {
-    const bars = [...box.querySelectorAll('.void-bar-chart-bar')]
-      .map((bar, index) => ({ index, at: bar.getBoundingClientRect() }))
-      .filter(({ at }) => at.width > 0)
-      .map(({ index, at }) => ({ index, x: at.left + at.width / 2 }));
-    const index = barAt(e.clientX, bars, DAYS);
+  // The chart finds the bar under a mouse or a finger, or the one that the arrow keys are at. Its own note, which the
+  // styles hide, is there while a bar is read, and its slider says which one that is.
+  const read = () => {
+    const index = box.querySelector('.void-bar-chart-tooltip-bg') ? Number(box.querySelector('[role="slider"]')?.getAttribute('aria-valuenow')) - 1 : -1;
+    const bar = box.querySelectorAll('.void-bar-chart-bar')[index]?.getBoundingClientRect();
+    if (!bar) return void setTip(undefined);
     const { left, width } = box.getBoundingClientRect();
     // Half of the note stays on the page at both ends.
-    setTip(index === undefined ? undefined : { index, x: Math.min(width - 64, Math.max(64, e.clientX - left)) });
+    setTip({ index, x: Math.min(width - 64, Math.max(64, bar.left + bar.width / 2 - left)) });
   };
+  const reading = new MutationObserver(read);
+  onCleanup(() => reading.disconnect());
   const of = () => days()[tip()?.index ?? -1];
   return (
     <div
       class="rp-chart"
-      ref={(el: HTMLElement) => (box = el)}
-      onPointerMove={point}
-      onPointerDown={point}
-      onPointerLeave={(e: PointerEvent) => {
-        // What a finger touched stays to be read.
-        if (e.pointerType !== 'touch') setTip(undefined);
+      ref={(el: HTMLElement) => {
+        box = el;
+        reading.observe(el, { subtree: true, childList: true, attributeFilter: ['aria-valuenow'] });
       }}
     >
       <span class="rp-unit rp-muted" aria-hidden="true">
         h
       </span>
-      <void-bar-chart aria-label={copy.printer.perDay} prop:height={220} ref={(el: HTMLElement) => void setChart(el)} />
+      <void-bar-chart lang={language()} aria-label={copy.printer.perDay} prop:height={220} ref={(el: HTMLElement) => void setChart(el)} />
       <Show when={of()}>
         {(d) => (
           <div class="rp-tip" role="status" style={{ left: `${tip()?.x ?? 0}px` }}>
