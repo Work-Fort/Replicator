@@ -243,7 +243,7 @@ export function PrinterPage(props: { client: Client; stills: Stills; go: Go; id:
 
 function TopNotice(props: { color: 'error' | 'caution'; title: string; body: string; children?: JSX.Element }) {
   return (
-    <void-alert class="rp-notice" color={props.color}>
+    <void-alert class="rp-notice" color={props.color} hide-icon>
       <WarningIcon />
       <div>
         <void-alert-title>{props.title}</void-alert-title>

@@ -1,7 +1,6 @@
 // The Void components aren't loaded here: their events are sent by hand.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { copy } from '../src/copy';
-import { fit, type Camera } from '../src/fit';
 import { manifest, mount, unmount } from '../src/index';
 
 vi.mock('@voidable/model-viewer', () => ({}));
@@ -562,15 +561,15 @@ it('renders thumbnail rows on Queue, a few at a time', async () => {
     expect(view.closest('[data-thumbnail]')).toBeTruthy();
     if (name === 'broken.stl') view.dispatchEvent(new CustomEvent('void-error', { detail: { code: 'PARSE_FAILED' } }));
     else {
-      const far = { position: { x: 200, y: -350, z: 215 }, target: { x: 0, y: 0, z: 0 }, up: { x: 0, y: 0, z: 1 }, fov: 30 };
-      const size = { x: 50, y: 50, z: 50 };
-      // The part fills the picture, also where nothing is laid out yet.
+      // The view itself frames the part, and nothing else moves its camera.
+      const camera = vi.fn();
+      Object.defineProperty(view, 'camera', { set: camera, get: () => null });
       const toBlob = async () => {
-        expect((view as Element & { camera?: Camera }).camera).toEqual(fit(far, size, 1.6));
+        expect(camera).not.toHaveBeenCalled();
         return new Blob(['picture']);
       };
-      Object.assign(view, { camera: far, toBlob });
-      view.dispatchEvent(new CustomEvent('void-load', { detail: { size } }));
+      Object.assign(view, { toBlob });
+      view.dispatchEvent(new CustomEvent('void-load', { detail: { size: { x: 50, y: 50, z: 50 } } }));
     }
     await settle();
     expect(view.isConnected).toBe(false);
@@ -640,41 +639,6 @@ it('enforces at most 4 controls per action bar and routes secondary file actions
   await open('/storage');
   check();
   expect([...el.querySelector('void-section-head void-actions')!.children].map((c) => c.localName)).toEqual(['void-select', 'void-button']);
-});
-
-describe('the camera', () => {
-  /** Where the corners of the box are in the picture: 1 is its edge. */
-  const corners = (c: Camera, size: { x: number; y: number; z: number }, aspect: number) => {
-    const minus = (a: Camera['up'], b: Camera['up']) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
-    const dot = (a: Camera['up'], b: Camera['up']) => a.x * b.x + a.y * b.y + a.z * b.z;
-    const long = minus(c.position, c.target);
-    const distance = Math.hypot(long.x, long.y, long.z);
-    const back = { x: long.x / distance, y: long.y / distance, z: long.z / distance };
-    const right = { x: c.up.y * back.z - c.up.z * back.y, y: c.up.z * back.x - c.up.x * back.z, z: c.up.x * back.y - c.up.y * back.x };
-    const half = Math.tan((c.fov * Math.PI) / 360);
-    return [-0.5, 0.5].flatMap((x) =>
-      [-0.5, 0.5].flatMap((y) =>
-        [-0.5, 0.5].map((z) => {
-          const eye = minus({ x: x * size.x, y: y * size.y, z: z * size.z }, c.position);
-          const depth = -dot(eye, back) * half;
-          return [dot(eye, right) / depth / aspect, dot(eye, c.up) / depth];
-        }),
-      ),
-    );
-  };
-
-  it.each([
-    ['flat', { x: 120, y: 80, z: 4 }],
-    ['tall', { x: 10, y: 10, z: 200 }],
-    ['cubic', { x: 50, y: 50, z: 50 }],
-  ])('shows all of a %s part, as large as the view holds', (_, size) => {
-    const now = { position: { x: 200, y: -350, z: 215 }, target: { x: 0, y: 0, z: 0 }, up: { x: 0, y: 0, z: 1 }, fov: 30 };
-    for (const aspect of [0.5, 1, 2.8]) {
-      const reach = Math.max(...corners(fit(now, size, aspect), size, aspect).flat().map(Math.abs));
-      expect(reach).toBeLessThan(1);
-      expect(reach).toBeGreaterThan(0.9);
-    }
-  });
 });
 
 describe('files', () => {

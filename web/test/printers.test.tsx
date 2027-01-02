@@ -2,7 +2,7 @@
 // components aren't loaded here: their events are sent by hand.
 import { PrinterDriver, PrinterState } from '@workfort/proto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { barAt, lastDays } from '../src/chart';
+import { lastDays } from '../src/chart';
 import type { FleetPrinter } from '../src/client';
 import { efficiency, exactTime, hours, since, weight } from '../src/format';
 import { mount, unmount } from '../src/index';
@@ -376,25 +376,26 @@ describe('the chart', () => {
     expect(lastDays([{ date: '2027-01-01', durationS: 1n }], '2026-12-31').at(-1)).toEqual({ date: '2027-01-01', seconds: 1n });
   });
 
-  it('finds the bar at a place, also where none is drawn', () => {
-    const bars = [{ index: 0, x: 10 }, { index: 2, x: 50 }, { index: 29, x: 590 }];
-    expect([10, 29, 31, 50, 594, 700].map((x) => barAt(x, bars, 30))).toEqual([0, 1, 1, 2, 29, undefined]);
-    expect(barAt(10, [], 30)).toBeUndefined();
-  });
-
   it('says the date and the exact time of a bar', async () => {
     await open();
     const chart = el.querySelector('void-bar-chart') as HTMLElement & { data: { labels: string[]; series: { values: number[] }[] } };
     expect([chart.data.labels.at(-2), chart.data.series[0]!.values.at(-2)]).toEqual(['Dec 29', 4980 / 3600]);
-    chart.innerHTML = '<i class="void-bar-chart-bar"></i>'.repeat(30);
-    chart.querySelectorAll('i').forEach((bar, i) => (bar.getBoundingClientRect = () => ({ left: i * 20, width: 10 }) as DOMRect));
-    const point = async (clientX: number) => {
-      chart.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX }));
+    expect(chart.lang).toBe(new Intl.DateTimeFormat().resolvedOptions().locale);
+    // As the chart does for a mouse, a finger and the arrow keys: a slider at the bar that is read, and a note of its own.
+    chart.innerHTML = `<b role="slider" aria-valuenow="30"></b>${'<i class="void-bar-chart-bar"></i>'.repeat(30)}`;
+    const reads = async (bar?: number) => {
+      chart.querySelector('.void-bar-chart-tooltip-bg')?.remove();
+      if (bar) {
+        chart.querySelector('b')!.setAttribute('aria-valuenow', String(bar));
+        chart.insertAdjacentHTML('beforeend', '<u class="void-bar-chart-tooltip-bg"></u>');
+      }
       await settle();
-      return text(el.querySelector('.rp-tip'));
+      const tip = el.querySelector('.rp-tip');
+      return tip && text(tip);
     };
-    expect(await point(28 * 20 + 5)).toBe('Dec 29, 20261 h 23 min');
-    expect(await point(5)).toBe('Dec 1, 2026Not known yet');
+    expect(await reads(29)).toBe('Dec 29, 20261 h 23 min');
+    expect(await reads(1)).toBe('Dec 1, 2026Not known yet');
+    expect(await reads()).toBeNull();
   });
 });
 
@@ -419,6 +420,8 @@ describe('TestPrinterCredentialMenuRouting', () => {
     status = REFUSED;
     await open();
     expect(text(notice())).toContain('The printer did not accept the access code');
+    // It has its own sign, so the theme draws none.
+    expect([notice()!.hasAttribute('hide-icon'), notice()!.querySelectorAll('svg').length]).toEqual([true, 1]);
     await press('Update access code', notice());
     expect(text(dialog())).toBe('Update access codeWorkshopOn the printer, open the Device screen. The code is under LAN-Only Mode.CancelUpdate');
     expect(dialog()!.querySelector('void-field')!.getAttribute('label')).toBe('New access code');

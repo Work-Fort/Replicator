@@ -6,7 +6,6 @@ import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Client } from './client';
 import { copy } from './copy';
 import { on } from './events';
-import { keepFitted } from './fit';
 import { layerOf, percent } from './format';
 import { failure, modelViewer, previewOf, type Outcome } from './preview';
 import { Button } from './ui';
@@ -314,7 +313,6 @@ function Model(props: { client: Client; file: Artifact; height?: string; onShown
         // Many printers may print at once, and a browser draws few views.
         view.setAttribute('loading', 'lazy');
         view.setAttribute('hide-dimensions', '');
-        keepFitted(view, closed.signal);
         el.append(view);
         setViewer(view);
       },

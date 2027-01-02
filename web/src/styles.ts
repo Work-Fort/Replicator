@@ -89,7 +89,7 @@ a.rp-row:hover { background: var(--void-color-bg-hover); }
 .rp-charts { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--void-space-4); }
 .rp-charts[data-alone] { grid-template-columns: minmax(0, 1fr); }
 .rp-charts > .rp-box { display: grid; align-content: start; gap: var(--void-space-3); }
-.rp-chart { position: relative; padding-block-start: var(--void-space-2); }
+.rp-chart { position: relative; padding-block-start: var(--void-space-4); }
 .rp-chart [class*="chart-tooltip"] { visibility: hidden; }
 .rp-unit { position: absolute; inset-block-start: -.5rem; inset-inline-start: 0; }
 .rp-tip { position: absolute; inset-block-start: 0; z-index: 1; transform: translateX(-50%); padding: var(--void-space-1) var(--void-space-3); border: 1px solid var(--void-color-border-strong, var(--void-color-border)); border-radius: var(--void-radius-md); background: var(--void-color-bg-elevated, var(--void-color-bg)); font-size: var(--void-text-sm); white-space: nowrap; pointer-events: none; }
