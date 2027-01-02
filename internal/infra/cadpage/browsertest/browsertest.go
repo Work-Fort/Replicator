@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -154,6 +155,30 @@ type Browser struct {
 	onFrame func(data []byte, at float64)
 }
 
+// startTimeout is how long a browser may take to start. The first start on a small CI
+// runner, with nothing of the browser in the disk cache yet, can take over 20 s.
+const startTimeout = 60 * time.Second
+
+// devToolsPort waits until the browser of the profile has written its DevTools port,
+// and returns it. It fails once the browser has exited, or after the timeout.
+func devToolsPort(profile string, exited <-chan struct{}, timeout time.Duration) (string, error) {
+	deadline := time.After(timeout)
+	for {
+		if data, err := os.ReadFile(filepath.Join(profile, "DevToolsActivePort")); err == nil { // #nosec G304 -- the test's own directory.
+			if port, _, _ := strings.Cut(string(data), "\n"); port != "" {
+				return port, nil
+			}
+		}
+		select {
+		case <-exited:
+			return "", errors.New("the browser exited while it started")
+		case <-deadline:
+			return "", fmt.Errorf("the browser did not start in %v", timeout)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // Start starts a browser with one empty tab.
 func Start(t *testing.T) *Browser {
 	t.Helper()
@@ -183,17 +208,23 @@ func Start(t *testing.T) *Browser {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	var exit error // What Wait returned. Read it only once exited is closed.
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		exit = cmd.Wait()
+	}()
 	b := &Browser{t: t, closed: make(chan struct{}), waiting: map[int]chan json.RawMessage{}}
 	b.Stop = sync.OnceFunc(func() {
 		early := b.conn != nil && b.isClosed()
 		_ = cmd.Process.Kill()
-		err := cmd.Wait()
+		<-exited
 		if b.conn != nil {
 			_ = b.conn.Close()
 			<-b.closed
 		}
 		if early {
-			b.note("the browser went away by itself: %v", err)
+			b.note("the browser went away by itself: %v", exit)
 		}
 	})
 	t.Cleanup(func() {
@@ -205,13 +236,13 @@ func Start(t *testing.T) *Browser {
 		}
 	})
 
-	var port string
-	for deadline := time.Now().Add(20 * time.Second); port == ""; time.Sleep(50 * time.Millisecond) {
-		if data, err := os.ReadFile(filepath.Join(profile, "DevToolsActivePort")); err == nil {
-			port, _, _ = strings.Cut(string(data), "\n")
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the browser did not start")
+	port, err := devToolsPort(profile, exited, startTimeout)
+	if err != nil {
+		select {
+		case <-exited:
+			t.Fatalf("%v: %v", err, cmd.ProcessState)
+		default:
+			t.Fatal(err)
 		}
 	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:"+port+"/json/list", nil)
