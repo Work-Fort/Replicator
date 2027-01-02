@@ -17,6 +17,17 @@ import (
 // is configured.
 const DefaultArtifactMaxMiB = 1024
 
+// DefaultArtifactDBMaxMiB is that for the files in the database. They are in each of its
+// backups, and in PostgreSQL's log of writes, too. More can be configured.
+const DefaultArtifactDBMaxMiB = 256
+
+// Where the stored files can be.
+const (
+	BackendFS = "fs" // a directory
+	BackendS3 = "s3" // a bucket
+	BackendDB = "db" // the daemon's database
+)
+
 // ArtifactClient is a caller that may use the stored files only.
 type ArtifactClient struct {
 	Name                  string
@@ -26,8 +37,10 @@ type ArtifactClient struct {
 
 // ArtifactSettings is the configuration of the stored files.
 type ArtifactSettings struct {
-	// Dir is where they are, "" with S3.
+	// Dir is where they are, "" with S3 or DB.
 	Dir string
+	// DB has them in the daemon's database.
+	DB bool
 	// S3 is the bucket they are in, if there is one.
 	S3 S3Settings
 	// URL is the listener's address for download links, "" for the host of the
@@ -103,7 +116,23 @@ func Artifacts() (ArtifactSettings, error) {
 	if out.S3, err = s3Settings(); err != nil {
 		return out, err
 	}
-	if out.S3.Enabled() {
+	backend, maxMiB := K.String(KeyArtifactBackend), int64(DefaultArtifactMaxMiB)
+	if backend == "" {
+		if backend = BackendFS; out.S3.Enabled() {
+			backend = BackendS3
+		}
+	}
+	switch {
+	case backend != BackendFS && backend != BackendS3 && backend != BackendDB:
+		return out, fmt.Errorf("%s: %q is not %s, %s or %s", KeyArtifactBackend, backend, BackendFS, BackendS3, BackendDB)
+	case backend == BackendS3 && !out.S3.Enabled():
+		return out, fmt.Errorf("%s is %s, but %s is not set", KeyArtifactBackend, backend, KeyArtifactS3Bucket)
+	case backend != BackendS3 && out.S3.Enabled():
+		return out, fmt.Errorf("%s is %s, but %s is set", KeyArtifactBackend, backend, KeyArtifactS3Bucket)
+	case backend == BackendDB:
+		out.DB, maxMiB = true, DefaultArtifactDBMaxMiB
+	}
+	if backend != BackendFS {
 		out.Dir = ""
 	} else if out.Dir == "" {
 		out.Dir = filepath.Join(StatePath(), "artifacts")
@@ -121,7 +150,7 @@ func Artifacts() (ArtifactSettings, error) {
 	}
 	const mib, day = 1 << 20, int64(24 * time.Hour)
 	out.LinkTTL = time.Duration(whole(KeyArtifactLinkTTL, 0, 1, int64(time.Second)))
-	out.MaxBytes = whole(KeyArtifactMaxSize, DefaultArtifactMaxMiB, 0, mib)
+	out.MaxBytes = whole(KeyArtifactMaxSize, maxMiB, 0, mib)
 	for kind, keys := range map[domain.ArtifactKind][2]string{
 		domain.ArtifactTimelapse: {KeyTimelapseMaxAge, KeyTimelapseMaxSize},
 		domain.ArtifactSnapshot:  {KeySnapshotMaxAge, KeySnapshotMaxSize},

@@ -184,6 +184,36 @@ type ArtifactStore interface {
 	HasPrinter(ctx context.Context, printerID string) (bool, error)
 }
 
+// ArtifactBlobStore keeps the artifacts' bytes in the database, for the storage that has
+// them there. A blob is added, gets its bytes in chunks one after the other, and is there
+// once it is committed: no call holds more than one chunk, or the database for longer than
+// that takes.
+type ArtifactBlobStore interface {
+	// AddArtifactBlob begins a blob at the time now.
+	AddArtifactBlob(ctx context.Context, area, version string, now time.Time) error
+	// AppendArtifactBlob stores the bytes of a blob from the byte at on. It fails if
+	// there is no such blob.
+	AppendArtifactBlob(ctx context.Context, version string, at int64, chunk []byte) error
+	// CommitArtifactBlob makes an added blob readable. It fails with ErrNotFound if there
+	// is none.
+	CommitArtifactBlob(ctx context.Context, version string, size int64, sha256 string) error
+	// ArtifactBlobSize is the length of a committed blob. It fails with ErrNotFound.
+	ArtifactBlobSize(ctx context.Context, area, version string) (int64, error)
+	// ArtifactBlobChunk returns the chunk of a blob that has the byte at, or the last one
+	// before it, and where the chunk begins. The blob need not be committed. It fails with
+	// ErrNotFound if there is none.
+	ArtifactBlobChunk(ctx context.Context, version string, at int64) (chunk []byte, start int64, err error)
+	// RemoveArtifactBlob removes a blob, committed or not. One that is not there is no
+	// error.
+	RemoveArtifactBlob(ctx context.Context, area, version string) error
+	// RemoveUnfinishedArtifactBlobs removes those that were added before a time and never
+	// committed.
+	RemoveUnfinishedArtifactBlobs(ctx context.Context, before time.Time) error
+	// ArtifactLinkKey returns the key the download links are signed with. The first time
+	// that is fresh, which is kept.
+	ArtifactLinkKey(ctx context.Context, fresh []byte) ([]byte, error)
+}
+
 // ArtifactUsage is what the artifacts take up. Every artifact has an object
 // of its own, so each byte is counted once.
 type ArtifactUsage struct {

@@ -93,9 +93,15 @@ func (d *daemon) link(token, id string) string {
 // deleted. None of it reaches the printer, and no token or link the log.
 func TestArtifacts(t *testing.T) {
 	t.Parallel()
+	for _, backend := range []string{"fs", "db"} {
+		t.Run(backend, func(t *testing.T) { t.Parallel(); testArtifacts(t, backend) })
+	}
+}
+
+func testArtifacts(t *testing.T, backend string) {
 	fp := newPrinter(t, statusIdle)
 	sb := newSandbox(t).usePrinter(fp).set("REPLICATOR_PRINTER_ID", "prt_real", "REPLICATOR_FAKE_PRINTERS", "prt_a",
-		"REPLICATOR_LOG_LEVEL", "debug", "REPLICATOR_ARTIFACT_LINK_TTL", "600")
+		"REPLICATOR_LOG_LEVEL", "debug", "REPLICATOR_ARTIFACT_LINK_TTL", "600", "REPLICATOR_ARTIFACT_BACKEND", backend)
 	sb.writeSecrets(fmt.Sprintf(`operator:
   token: %s
 artifact:
@@ -163,9 +169,13 @@ artifact:
 
 	d.sendAs(makerToken, http.MethodDelete, "/v1/artifacts/"+part.GetArtifactId(), "", "", http.StatusNoContent, nil)
 	fetch(http.StatusForbidden)
-	files, err := filepath.Glob(filepath.Join(sb.env["XDG_STATE_HOME"], "replicator", "artifacts", "gcode", "*"))
+	dir := filepath.Join(sb.env["XDG_STATE_HOME"], "replicator", "artifacts")
+	files, err := filepath.Glob(filepath.Join(dir, "gcode", "*"))
 	if err != nil || len(files) != 0 {
 		t.Errorf("files left: %v, %v", files, err)
+	}
+	if _, err := os.Stat(dir); (err == nil) != (backend == "fs") {
+		t.Errorf("the directory of the files: %v", err)
 	}
 	d.stopClean()
 	u, err := url.Parse(link)

@@ -66,7 +66,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             tests/e2e/go.sum
-      - run: go test -race -count=1 ./internal/infra/postgres ./cmd/daemon
+      - run: go test -race -count=1 ./internal/infra/postgres ./internal/infra/artifactdb ./cmd/daemon
       - run: go vet ./... && go test -race -count=1 ./...
         working-directory: tests/e2e
 

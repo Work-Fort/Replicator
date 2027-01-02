@@ -129,27 +129,31 @@ func large3MF(t *testing.T) []byte {
 	return b.Bytes()
 }
 
-// TestCloudModeZeroHostDisk: with its state in PostgreSQL and its files in a bucket the
-// daemon writes nothing to its host, whatever it is asked for. Without a PostgreSQL
+// TestCloudModeZeroHostDisk: with its state in PostgreSQL and its files in a bucket, or in
+// the database too, the daemon writes nothing to its host, whatever it is asked for. Without a PostgreSQL
 // server the database is one in memory.
 func TestCloudModeZeroHostDisk(t *testing.T) {
-	dsns := map[string]string{"memory": ""}
-	if dsn := databases(t)["postgres"]; dsn != "" {
-		dsns["postgres"] = dsn
-	}
-	for name, dsn := range dsns {
-		t.Run(name, func(t *testing.T) { testCloudZeroDisk(t, dsn) })
+	for files, inDB := range map[string]bool{"bucket": false, "database": true} {
+		dsns := map[string]string{"memory": ""}
+		if dsn := databases(t)["postgres"]; dsn != "" {
+			dsns["postgres"] = dsn
+		}
+		for name, dsn := range dsns {
+			t.Run(name+"/files in the "+files, func(t *testing.T) { testCloudZeroDisk(t, dsn, inDB) })
+		}
 	}
 }
 
-func testCloudZeroDisk(t *testing.T, dsn string) {
+func testCloudZeroDisk(t *testing.T, dsn string, inDB bool) {
 	check := guardDisk(t)
 	files := s3test.New(t)
 	f := newCADFort(t, false, func(cfg *ServerConfig) {
 		// As the command has it, without a printer of its own.
 		cfg.Host, cfg.PrinterList, cfg.PrinterOptions, cfg.AccessCode = "", "", nil, config.Secret{}
 		cfg.DSN, cfg.StatePrinterID = dsn, config.StatePrinterID
-		cfg.Artifacts = config.ArtifactSettings{S3: cloudS3(files)}
+		if cfg.Artifacts = (config.ArtifactSettings{S3: cloudS3(files)}); inDB {
+			cfg.Artifacts = config.ArtifactSettings{DB: true}
+		}
 		cfg.Actuation, cfg.SpoolDir, cfg.CADEditorDir = true, filepath.Join(config.StatePath(), "spool"), ""
 		cfg.StatusMaxAge, cfg.FilamentInterval = 4*time.Second, 50*time.Millisecond
 		cfg.OIDC.Grants = []config.OIDCGrant{{Subject: "usr_kim", Printers: []string{"*", "unassigned"}, Permissions: []string{"*"}}}
@@ -182,13 +186,17 @@ func testCloudZeroDisk(t *testing.T, dsn string) {
 	if a.GetContentType() != "model/3mf" {
 		t.Errorf("the model is %s", a.GetContentType())
 	}
-	if !slices.ContainsFunc(files.Requests(), func(s string) bool { return strings.HasPrefix(s, "GET replicator/staging/") }) {
+	if !inDB && !slices.ContainsFunc(files.Requests(), func(s string) bool { return strings.HasPrefix(s, "GET replicator/staging/") }) {
 		t.Error("the model was not looked at in the bucket")
 	}
 	link := &replicatorv1.DownloadLinkResponse{}
 	r.want(r.do(http.MethodPost, "/v1/artifacts/"+a.GetArtifactId()+"/download-link", nil, link), 200)
 	status, body, header := get(link.GetUrl())
-	if !strings.HasPrefix(link.GetUrl(), files.URL) || status != 200 || body != string(model) || header.Get("Content-Disposition") != "attachment; filename=bracket.3mf" {
+	base := files.URL
+	if inDB {
+		base = r.url + httpapi.ObjectsPath
+	}
+	if !strings.HasPrefix(link.GetUrl(), base) || status != 200 || body != string(model) || header.Get("Content-Disposition") != "attachment; filename=bracket.3mf" {
 		t.Errorf("the link gives HTTP %d, %d bytes, %v", status, len(body), header)
 	}
 	usage := &commonv1.StorageUsage{}
@@ -265,7 +273,11 @@ func testCloudZeroDisk(t *testing.T, dsn string) {
 	if err := f.daemon.stop(); err != nil {
 		t.Error(err)
 	}
-	if keys := files.Keys(); len(keys) != 1 || keys[0] != "replicator/"+domain.ArtifactGCode.Area()+"/"+a.GetVersion() || files.Uploads() != 0 {
+	if inDB {
+		if n := len(files.Requests()); n != 0 {
+			t.Errorf("the bucket got %d requests", n)
+		}
+	} else if keys := files.Keys(); len(keys) != 1 || keys[0] != "replicator/"+domain.ArtifactGCode.Area()+"/"+a.GetVersion() || files.Uploads() != 0 {
 		t.Errorf("the bucket has %q, and %d uploads", keys, files.Uploads())
 	}
 	check()

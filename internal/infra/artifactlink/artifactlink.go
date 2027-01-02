@@ -1,23 +1,111 @@
-package artifactfs
+// SPDX-License-Identifier: Apache-2.0
+
+// Package artifactlink signs and serves the download links of the storages that hand
+// out their files through the daemon itself: artifactfs and artifactdb. A storage
+// embeds a Links, and gives it its key and a way to open a file.
+package artifactlink
 
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Work-Fort/Replicator/internal/domain"
 )
+
+// KeySize is the length of a key.
+const KeySize = 32
+
+// NewKey returns a new random key. The storage keeps it, so that a link outlives a
+// restart.
+func NewKey() []byte {
+	key := make([]byte, KeySize)
+	_, _ = rand.Read(key) // it never fails
+	return key
+}
+
+// Records is where the links' artifacts are looked up.
+type Records interface {
+	// GetArtifactVersion fails with domain.ErrNotFound, also for an artifact
+	// that was deleted.
+	GetArtifactVersion(ctx context.Context, version string) (*domain.Artifact, error)
+}
+
+// Config is what a Links works with. All but BaseURL and Now is required.
+type Config struct {
+	// Key is what the links are signed with.
+	Key     []byte
+	Records Records
+	// Path is the path the links are served under, with a "/" at its end.
+	Path string
+	// BaseURL is the address clients reach the listener at, such as
+	// "https://files.example". Empty: http and the host of the request that
+	// asked for the link.
+	BaseURL string
+	// Now is the clock (default time.Now).
+	Now func() time.Time
+	// Open opens an artifact's file. It fails where the file is not as long as the
+	// record says.
+	Open func(ctx context.Context, a *domain.Artifact) (io.ReadSeekCloser, error)
+}
+
+// Links is the links of a storage. It is an http.Handler, which answers them.
+type Links struct{ cfg Config }
+
+// New checks the configuration.
+func New(cfg Config) (*Links, error) {
+	if len(cfg.Key) != KeySize {
+		return nil, fmt.Errorf("the key of the download links has %d bytes instead of %d", len(cfg.Key), KeySize)
+	}
+	if cfg.BaseURL != "" {
+		if err := CheckBaseURL(cfg.BaseURL); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Links{cfg: cfg}, nil
+}
+
+// CheckBaseURL fails with domain.ErrInvalidInput unless raw is the http or
+// https address of a host, and nothing more.
+func CheckBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.Scheme+"://"+u.Host != raw {
+		return domain.Invalidf("the address for download links must be http:// or https:// and a host, without a path")
+	}
+	return nil
+}
+
+// versionPattern is what a version looks like.
+var versionPattern = regexp.MustCompile(`^ver_[0-9a-f-]{36}$`)
+
+// CheckPlace fails unless there can be an object of that version in the area. A
+// version can become a file's name, so nothing else gets near the storage.
+func CheckPlace(area, version string) error {
+	if !slices.Contains(domain.ArtifactAreas, area) || !versionPattern.MatchString(version) {
+		return fmt.Errorf("artifact storage: no such place: %q, %q", area, version)
+	}
+	return nil
+}
+
+// SafeInline: ServeHTTP sends every header that inline needs.
+func (l *Links) SafeInline() bool { return true }
 
 // A link is <base><path><version>/<disposition>?expires=<unix>&signature=<MAC>.
 // The MAC covers the method, everything the answer is made of and the expiry.
@@ -28,8 +116,8 @@ import (
 // A link for one start ends in &attempt=<attempt ID>, which the MAC covers too, and
 // with it the name that the file has on the printer.
 
-func (s *Storage) sign(a *domain.Artifact, d domain.Disposition, expires, attemptID string) []byte {
-	m := hmac.New(sha256.New, s.key)
+func (l *Links) sign(a *domain.Artifact, d domain.Disposition, expires, attemptID string) []byte {
+	m := hmac.New(sha256.New, l.cfg.Key)
 	tag, filename := "replicator-artifact-link-v1", a.Filename
 	if attemptID != "" {
 		tag, filename = "replicator-attempt-link-v1:"+attemptID, domain.AttemptFilename(attemptID)
@@ -45,8 +133,8 @@ func (s *Storage) sign(a *domain.Artifact, d domain.Disposition, expires, attemp
 }
 
 // SignDownload returns the link for g.
-func (s *Storage) SignDownload(_ context.Context, g domain.DownloadGrant) (string, time.Time, error) {
-	base := s.cfg.BaseURL
+func (l *Links) SignDownload(_ context.Context, g domain.DownloadGrant) (string, time.Time, error) {
+	base := l.cfg.BaseURL
 	if base == "" {
 		base = "http://" + g.Host
 		if CheckBaseURL(base) != nil {
@@ -61,14 +149,14 @@ func (s *Storage) SignDownload(_ context.Context, g domain.DownloadGrant) (strin
 		attempt = "&attempt=" + g.AttemptID
 	}
 	expires := strconv.FormatInt(g.ExpiresAt.Unix(), 10)
-	sig := base64.RawURLEncoding.EncodeToString(s.sign(&g.Artifact, g.Disposition, expires, g.AttemptID))
-	return base + s.cfg.Path + g.Artifact.Version + "/" + string(g.Disposition) + "?expires=" + expires + "&signature=" + sig + attempt,
+	sig := base64.RawURLEncoding.EncodeToString(l.sign(&g.Artifact, g.Disposition, expires, g.AttemptID))
+	return base + l.cfg.Path + g.Artifact.Version + "/" + string(g.Disposition) + "?expires=" + expires + "&signature=" + sig + attempt,
 		time.Unix(g.ExpiresAt.Unix(), 0).UTC(), nil
 }
 
 // verify returns the artifact that a request has a valid link for, or nil.
-func (s *Storage) verify(r *http.Request) (*domain.Artifact, domain.Disposition, error) {
-	version, disposition, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, s.cfg.Path), "/")
+func (l *Links) verify(r *http.Request) (*domain.Artifact, domain.Disposition, error) {
+	version, disposition, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, l.cfg.Path), "/")
 	d := domain.Disposition(disposition)
 	if !ok || !versionPattern.MatchString(version) || d != domain.Attachment && d != domain.Inline {
 		return nil, "", nil
@@ -87,19 +175,19 @@ func (s *Storage) verify(r *http.Request) (*domain.Artifact, domain.Disposition,
 	if err != nil {
 		return nil, "", nil
 	}
-	a, err := s.cfg.Records.GetArtifactVersion(r.Context(), version)
+	a, err := l.cfg.Records.GetArtifactVersion(r.Context(), version)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, "", nil
 	}
 	if err != nil {
 		return nil, "", err
 	}
-	if !hmac.Equal(sig, s.sign(a, d, q.Get("expires"), attempt)) {
+	if !hmac.Equal(sig, l.sign(a, d, q.Get("expires"), attempt)) {
 		return nil, "", nil
 	}
 	// It is signed, so it is a number.
 	expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
-	if err != nil || !s.cfg.Now().Before(time.Unix(expires, 0)) {
+	if err != nil || !l.cfg.Now().Before(time.Unix(expires, 0)) {
 		return nil, "", nil
 	}
 	if attempt != "" {
@@ -116,7 +204,7 @@ func (s *Storage) verify(r *http.Request) (*domain.Artifact, domain.Disposition,
 //
 // A page of any origin may read the answer (Scope's 3D preview does): it needs
 // the link for that, and a browser's cookies would get it nothing more.
-func (s *Storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (l *Links) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -129,10 +217,10 @@ func (s *Storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a download link is for GET only", http.StatusMethodNotAllowed)
 		return
 	}
-	a, d, err := s.verify(r)
-	var f *os.File
+	a, d, err := l.verify(r)
+	var f io.ReadSeekCloser
 	if err == nil && a != nil {
-		f, err = s.open(a)
+		f, err = l.cfg.Open(r.Context(), a)
 	}
 	switch {
 	case err != nil:
@@ -154,25 +242,4 @@ func (s *Storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A large file takes longer than the server's write timeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	http.ServeContent(w, r, "", time.Time{}, f)
-}
-
-// open opens an artifact's file, which must be as long as its record says.
-func (s *Storage) open(a *domain.Artifact) (*os.File, error) {
-	path, err := s.path(a.Kind.Area(), a.Version)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	fi, err := f.Stat()
-	if err == nil && fi.Size() != a.SizeBytes {
-		err = fmt.Errorf("the file of artifact %s has %d bytes instead of %d", a.ID, fi.Size(), a.SizeBytes)
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
 }

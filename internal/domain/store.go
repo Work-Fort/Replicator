@@ -55,6 +55,7 @@ type Store interface {
 	LifetimeStore
 	MaintenanceStore
 	ArtifactStore
+	ArtifactBlobStore
 	QueueStore
 	BridgeStore
 	CredentialStore
