@@ -1,6 +1,6 @@
 // The layout of the pages. It goes by the room that the app has, not by the
 // window, as Scope may show its own menu beside it. Colours and sizes are the theme's.
-const CSS = `
+export const CSS = `
 .rp-app {
   container: rp-app / inline-size;
   display: flex;
@@ -12,14 +12,15 @@ const CSS = `
 }
 [class^="rp-"] { box-sizing: border-box; }
 :is(article.rp-page, .rp-printers) :is(h1, h2, h3, p) { margin: 0; }
-.rp-app a { color: inherit; text-decoration: none; }
+.rp-app a { text-decoration: none; }
+/* The theme colours the current link of the menu: a skin may fill it with the colour of the text. */
+.rp-app a:not([aria-current]) { color: inherit; }
 .rp-app a:focus-visible, .rp-hamburger:focus-visible { outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color); outline-offset: -2px; }
 .rp-frame { display: flex; flex: 1 1 0; min-block-size: 0; min-inline-size: 0; }
 .rp-frame > void-sidebar { block-size: auto; gap: var(--void-space-5); padding: var(--void-space-5) var(--void-space-3); overflow-y: auto; }
 .rp-brand { display: flex; align-items: center; gap: var(--void-space-3); padding-inline: var(--void-space-3); font-size: var(--void-text-lg); font-weight: 600; }
 .rp-hamburger { display: none; padding: var(--void-space-2); margin: calc(-1 * var(--void-space-2)); border: 0; background: none; color: inherit; cursor: pointer; }
 .rp-app .rp-sections a { display: flex; align-items: center; gap: var(--void-space-3); min-block-size: 2.5rem; }
-.rp-sections a[aria-current] svg { color: var(--void-color-accent); }
 .rp-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .rp-main { container: rp-main / inline-size; flex: 1 1 0; min-inline-size: 0; overflow-y: auto; }
 .rp-page { display: grid; gap: var(--void-space-4); align-content: start; padding: var(--void-space-6) var(--void-space-8) var(--void-space-10); min-inline-size: 0; }
