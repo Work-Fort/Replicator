@@ -301,7 +301,7 @@ func TestMaintenanceDueMidPrint(t *testing.T) {
 	r.checkLive(t)
 	posts := r.posts.all()
 	want := "Maintenance due: the printer has reached 300 h of printing (last service at 230 h on 2025-03-05)."
-	if len(posts) != 1 || posts[0].Title != "Maintenance due" || posts[0].Message != want || posts[0].Priority != 4 {
+	if len(posts) != 1 || posts[0].Kind != domain.NotifyMaintenanceDue || posts[0].Title != "Maintenance due" || posts[0].Message != want || posts[0].Priority != 4 {
 		t.Fatalf("posts: %+v\nwant one: %q", posts, want)
 	}
 	if rep := r.report(t); !rep.Due || rep.DueAtH != 300 || rep.LeftS != -10*60 || rep.LastReminder == nil || rep.LastReminder.MarkH != 300 || !rep.LastReminder.Notified {

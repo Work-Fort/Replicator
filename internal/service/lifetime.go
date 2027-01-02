@@ -556,6 +556,7 @@ func (s *LifetimeService) milestone(ctx context.Context, r *LifetimeReport, sile
 	s.log.Info("lifetime: milestone reached", "hours", reached, "live_s", r.LiveS, "notified", m.Notified)
 	if m.Notified {
 		s.cfg.Announce(domain.Notification{
+			Kind:     domain.NotifyPrintMilestone,
 			Title:    "Print-time milestone",
 			Message:  fmt.Sprintf("The printer has passed %d h of printing: %s in total.", reached, domain.FormatLifetime(r.LiveS)),
 			Priority: 3, Tags: []string{"tada"},

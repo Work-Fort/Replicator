@@ -1,9 +1,10 @@
 // Package sharkfin delivers notifications as messages in a Sharkfin channel.
 // It implements domain.Notifier.
 //
-// It only sends: a message is text with at most a plain link to the web UI.
-// It has no card, button or command, and nothing is read back, so nothing in
-// the chat can reach the printer.
+// It only sends: a message is text, and for the kinds of notification it knows
+// a read-only card that says the same, each with at most a plain link to the
+// web UI. It has no callback, input or command, and nothing is read back, so
+// nothing in the chat can reach the printer.
 package sharkfin
 
 import (
@@ -43,7 +44,8 @@ type Config struct {
 	Channel string
 	// Token is sent as the bearer token. Empty: none.
 	Token string
-	// ScopeURL is the link at the end of each message. Empty: none.
+	// ScopeURL is the link at the end of each message, and of its card where
+	// a card may hold it. Empty: none.
 	ScopeURL string
 	// CACert is a PEM file of authorities to trust beside the system's.
 	CACert string
@@ -146,7 +148,8 @@ func (n *Notifier) Notify(ctx context.Context, note domain.Notification) error {
 		Body:           text,
 		IdempotencyKey: &key,
 		// Present and empty: an "@name" in the name of a file tags nobody.
-		Mentions: &structpb.ListValue{},
+		Mentions:    &structpb.ListValue{},
+		ServiceCard: n.card(note),
 	})
 	if err != nil {
 		return fmt.Errorf("sharkfin: the message cannot be encoded: %w", domain.ErrNotificationRejected)
@@ -244,7 +247,7 @@ func sendError(ctx context.Context, err error) error {
 	return errors.New("sharkfin: the server cannot be reached")
 }
 
-// format is the message: "**Title** — Message", and the link.
+// format is the message: "**Title** - Message", and the link.
 func (n *Notifier) format(note domain.Notification) string {
 	var parts []string
 	if t := plain(note.Title); t != "" {
@@ -253,17 +256,23 @@ func (n *Notifier) format(note domain.Notification) string {
 	if m := plain(note.Message); m != "" {
 		parts = append(parts, m)
 	}
-	out := strings.Join(parts, " — ")
+	out := strings.Join(parts, " - ")
 	if n.scopeURL != "" {
 		out += "\n\n" + n.scopeURL
 	}
 	return out
 }
 
+// oneLine is s as valid UTF-8 on one line, without control characters.
+func oneLine(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+}
+
 // plain is s on one line, with what Markdown would take for a format, a link
 // or HTML escaped: the name of a file can hold anything.
 func plain(s string) string {
-	runes := []rune(strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " "))
+	runes := []rune(oneLine(s))
 	word := func(i int) bool {
 		return i >= 0 && i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]))
 	}

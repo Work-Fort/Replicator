@@ -936,8 +936,11 @@ sharkfin:
   `SHARKFIN_CLIENT_KEY`, the variables of the `sharkfin` command. The
   `REPLICATOR_SHARKFIN_*` ones win over them, and both over the files. The client
   certificate is read again for each connection, so a renewed one needs no restart.
-- A message is text, with at most the link: it has no buttons, tags nobody, and
-  nothing is read back from the chat.
+- A message is text, with at most the link. It also carries a read-only card that
+  says the same, for clients that show cards. The card's only button is "Open
+  printer", which opens `scope_url`; it is left out where that is not `https://`.
+  A message has nothing that acts on the printer, tags nobody, and nothing is read
+  back from the chat.
 - A delivery that fails is tried again for up to an hour, then dropped. One that
   the server refuses (a wrong token or channel) is dropped at once. Both are
   logged.

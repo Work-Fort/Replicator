@@ -84,6 +84,18 @@ func titles(ns []domain.Notification) string {
 	return strings.Join(t, "|")
 }
 
+// kinds has the kind of each title that transitions gives.
+var kinds = map[string]domain.NotificationKind{
+	"Print started":     domain.NotifyPrintStarted,
+	"Print paused":      domain.NotifyPrintPaused,
+	"Print finished":    domain.NotifyPrintFinished,
+	"Print stopped":     domain.NotifyPrintStopped,
+	"Print failed":      domain.NotifyPrintFailed,
+	"Emergency stop":    domain.NotifyEmergencyStop,
+	"Printer exception": domain.NotifyPrinterException,
+	"Spool switched":    domain.NotifySpoolSwitched,
+}
+
 func TestTransitions(t *testing.T) {
 	idle := snap(st(t, statusJSON(1, 0, 0, "", "", "", 0)))
 	printing := snap(st(t, statusJSON(2, 2075, 10, "part.gcode", "u1", "", 0)))
@@ -127,6 +139,11 @@ func TestTransitions(t *testing.T) {
 		if titles(got) != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, titles(got), tc.want)
 			continue
+		}
+		for _, n := range got {
+			if n.Kind != kinds[n.Title] || n.Kind == "" {
+				t.Errorf("%s: %q has the kind %q", tc.name, n.Title, n.Kind)
+			}
 		}
 		if tc.wantSubstr != "" && !strings.Contains(got[0].Message, tc.wantSubstr) {
 			t.Errorf("%s: message %q lacks %q", tc.name, got[0].Message, tc.wantSubstr)

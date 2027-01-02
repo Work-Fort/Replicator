@@ -3,7 +3,7 @@ module github.com/Work-Fort/Replicator
 go 1.27.5
 
 require (
-	github.com/Work-Fort/Proto v0.203.0
+	github.com/Work-Fort/Proto v0.207.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/golang-jwt/jwt/v5 v5.4.0

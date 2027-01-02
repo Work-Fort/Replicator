@@ -403,6 +403,9 @@ func TestSpoolNearlyEmpty(t *testing.T) {
 	if got := tr.notes.titles(); !slices.Equal(got, []string{"Spool nearly empty"}) {
 		t.Fatalf("notifications %v, want one Spool nearly empty", got)
 	}
+	if k := tr.notes.last().Kind; k != domain.NotifySpoolNearlyEmpty {
+		t.Errorf("kind %q", k)
+	}
 	msg := tr.notes.last().Message
 	for _, part := range []string{"Spool 2", "PETG #000000", "150 g left", "850 of 1000 g", "bracket.gcode", "200 g"} {
 		if !strings.Contains(msg, part) {

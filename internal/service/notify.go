@@ -415,7 +415,7 @@ func transitions(prev, cur snapshot, raised []int, fresh map[int]bool) []domain.
 
 	if printing && (!wasPrinting || newJob) {
 		out = append(out, domain.Notification{
-			Title: "Print started", Message: startMessage(cur),
+			Kind: domain.NotifyPrintStarted, Title: "Print started", Message: startMessage(cur),
 			Priority: 3, Tags: []string{"printer"}, Key: keyStarted,
 		})
 	}
@@ -434,7 +434,7 @@ func transitions(prev, cur snapshot, raised []int, fresh map[int]bool) []domain.
 			msg += " Reason: " + strings.Join(reasons, ", ") + "."
 			prio, tags = 5, []string{"warning", "pause_button"}
 		}
-		out = append(out, domain.Notification{Title: "Print paused", Message: msg, Priority: prio, Tags: tags})
+		out = append(out, domain.Notification{Kind: domain.NotifyPrintPaused, Title: "Print paused", Message: msg, Priority: prio, Tags: tags})
 	}
 
 	finished := (cur.Sub == 2077 && prev.Sub != 2077) ||
@@ -443,23 +443,24 @@ func transitions(prev, cur snapshot, raised []int, fresh map[int]bool) []domain.
 	switch {
 	case finished:
 		out = append(out, domain.Notification{
-			Title: "Print finished", Message: prev.nameOr(cur) + " is done.",
+			Kind: domain.NotifyPrintFinished, Title: "Print finished", Message: prev.nameOr(cur) + " is done.",
 			Priority: 4, Tags: []string{"white_check_mark"}, Key: keyFinished,
 		})
 	case stopped:
 		out = append(out, domain.Notification{
-			Title: "Print stopped", Message: fmt.Sprintf("%s was stopped at %d%%.", prev.nameOr(cur), prev.Progress),
+			Kind: domain.NotifyPrintStopped, Title: "Print stopped", Message: fmt.Sprintf("%s was stopped at %d%%.", prev.nameOr(cur), prev.Progress),
 			Priority: 3, Tags: []string{"stop_sign"}, Key: keyStopped,
 		})
 	case wasPrinting && !printing && !prev.stopped() && prev.Sub != 2077:
 		msg := fmt.Sprintf("%s ended at %d%% (printer state: %s).", prev.nameOr(cur), prev.Progress, cur.State)
-		title := "Print failed"
+		kind, title := domain.NotifyPrintFailed, "Print failed"
 		if cur.State == domain.StateEmergencyStop {
-			title, msg = "Emergency stop", fmt.Sprintf("Emergency stop during %s at %d%%.", prev.nameOr(cur), prev.Progress)
+			kind, title = domain.NotifyEmergencyStop, "Emergency stop"
+			msg = fmt.Sprintf("Emergency stop during %s at %d%%.", prev.nameOr(cur), prev.Progress)
 		}
-		out = append(out, domain.Notification{Title: title, Message: msg, Priority: 5, Tags: []string{"rotating_light"}, Key: keyFailed})
+		out = append(out, domain.Notification{Kind: kind, Title: title, Message: msg, Priority: 5, Tags: []string{"rotating_light"}, Key: keyFailed})
 	case cur.State == domain.StateEmergencyStop && prev.State != domain.StateEmergencyStop:
-		out = append(out, domain.Notification{Title: "Emergency stop", Message: "The printer is in emergency stop.", Priority: 5, Tags: []string{"rotating_light"}})
+		out = append(out, domain.Notification{Kind: domain.NotifyEmergencyStop, Title: "Emergency stop", Message: "The printer is in emergency stop.", Priority: 5, Tags: []string{"rotating_light"}})
 	}
 
 	for _, c := range raised {
@@ -467,7 +468,7 @@ func transitions(prev, cur snapshot, raised []int, fresh map[int]bool) []domain.
 			continue
 		}
 		out = append(out, domain.Notification{
-			Title: "Printer exception", Message: fmt.Sprintf("%s (code %d).", domain.ExceptionName(c), c),
+			Kind: domain.NotifyPrinterException, Title: "Printer exception", Message: fmt.Sprintf("%s (code %d).", domain.ExceptionName(c), c),
 			Priority: 5, Tags: []string{"warning"},
 		})
 	}
@@ -497,7 +498,7 @@ func transitions(prev, cur snapshot, raised []int, fresh map[int]bool) []domain.
 			key, during = "", " while "+cur.name()+" was paused."
 		}
 		out = append(out, domain.Notification{
-			Title: "Spool switched", Message: msg + during,
+			Kind: domain.NotifySpoolSwitched, Title: "Spool switched", Message: msg + during,
 			Priority: 3, Tags: []string{"arrows_counterclockwise"}, Key: key,
 		})
 	}
